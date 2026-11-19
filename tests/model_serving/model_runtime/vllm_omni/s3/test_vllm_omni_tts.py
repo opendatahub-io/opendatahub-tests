@@ -1,6 +1,7 @@
 """vLLM-Omni TTS endpoint, security, and RBAC tests using Qwen3-TTS."""
 
 import re
+import time
 from typing import Any
 
 import pytest
@@ -11,11 +12,11 @@ from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.namespace import Namespace
-from ocp_resources.network_policy import NetworkPolicy
 from ocp_resources.resource import ResourceEditor
 from ocp_resources.role_binding import RoleBinding
 from ocp_resources.serving_runtime import ServingRuntime
 from pytest_testconfig import config as py_config
+from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 from urllib3.exceptions import InsecureRequestWarning
 
 from tests.model_serving.model_runtime.vllm_omni.constant import (
@@ -26,7 +27,9 @@ from tests.model_serving.model_runtime.vllm_omni.constant import (
 from tests.model_serving.model_runtime.vllm_omni.utils import get_predictor_pods_or_fail, run_tts_inference
 from utilities.constants import Containers, KServeDeploymentType, RuntimeTemplates
 from utilities.plugins.constant import OpenAIEnpoints
+from utilities.resources.egress_firewall import EgressFirewall
 from utilities.resources.pod import Pod as ExtPod
+from utilities.resources.pod import PodExecResult
 
 urllib3.disable_warnings(category=InsecureRequestWarning)
 
@@ -88,6 +91,29 @@ _PICKLE_EXTENSIONS: list[str] = [".bin", ".pkl", ".pickle"]
 # External host probed to confirm egress blocking
 _EXTERNAL_EGRESS_IP: str = "1.1.1.1"
 _EGRESS_PROBE_CONNECT_TIMEOUT_S: int = 10
+# Exit code the probe script returns when the outbound connection succeeds
+_EGRESS_PROBE_ALLOWED_RC: int = 0
+# Exit code the probe script returns when the outbound connection is blocked by the policy:
+# a TCP reset (OVN reject) surfaces as ConnectionRefusedError, a silent drop as a timeout
+_EGRESS_PROBE_BLOCKED_RC: int = 2
+# Exit code the probe script returns for socket errors that are not consistent with a policy
+# block (e.g. ENETUNREACH from a local routing problem); the errno is printed to stderr so
+# unexpected failures are never misread as successful enforcement
+_EGRESS_PROBE_UNEXPECTED_RC: int = 3
+# Budget for OVN-Kubernetes to converge on a policy change in the node data plane; both
+# enforcement after creation and removal after deletion are asynchronous and can take
+# several seconds
+_EGRESS_ENFORCEMENT_TIMEOUT_S: int = 60
+_EGRESS_ENFORCEMENT_POLL_INTERVAL_S: int = 3
+# EgressFirewall rules: allow cluster-internal destinations, deny the public internet. The
+# allowed CIDRs are private address space covering the pod network (10/8), the service network
+# (172.16/12) and the OVN join subnet (100.64/16); none are routable on the public internet.
+_EGRESS_FIREWALL_RULES: list[dict[str, Any]] = [
+    {"type": "Allow", "to": {"cidrSelector": "10.0.0.0/8"}},
+    {"type": "Allow", "to": {"cidrSelector": "172.16.0.0/12"}},
+    {"type": "Allow", "to": {"cidrSelector": "100.64.0.0/16"}},
+    {"type": "Deny", "to": {"cidrSelector": "0.0.0.0/0"}},
+]
 
 
 pytestmark = pytest.mark.usefixtures("skip_if_no_supported_accelerator_type", "valid_aws_config")
@@ -121,6 +147,109 @@ def request_tts(
     )
 
 
+def _exec_egress_probe(exec_pod: ExtPod) -> PodExecResult:
+    """Run the external-egress probe in the predictor pod and return its result.
+
+    The probe exits _EGRESS_PROBE_ALLOWED_RC when the TCP connection to the external
+    IP succeeds, exits _EGRESS_PROBE_BLOCKED_RC when the connection is refused or
+    times out (the two signatures of a policy block), and exits
+    _EGRESS_PROBE_UNEXPECTED_RC with the socket errno on stderr for any other error.
+    """
+    return exec_pod.execute(
+        command=[
+            "python3",
+            "-c",
+            (
+                "import socket, sys\n"
+                "connection = socket.socket()\n"
+                f"connection.settimeout({_EGRESS_PROBE_CONNECT_TIMEOUT_S})\n"
+                "try:\n"
+                f"    connection.connect(('{_EXTERNAL_EGRESS_IP}', 443))\n"
+                "except (ConnectionRefusedError, socket.timeout):\n"
+                f"    sys.exit({_EGRESS_PROBE_BLOCKED_RC})\n"
+                "except OSError as error:\n"
+                "    print(f'unexpected socket error: {error}', file=sys.stderr)\n"
+                f"    sys.exit({_EGRESS_PROBE_UNEXPECTED_RC})\n"
+                f"sys.exit({_EGRESS_PROBE_ALLOWED_RC})\n"
+            ),
+        ],
+        container=Containers.KSERVE_CONTAINER_NAME,
+        timeout=_EGRESS_PROBE_CONNECT_TIMEOUT_S + 15,
+    )
+
+
+def _wait_for_egress_probe_result(exec_pod: ExtPod, expected_rc: int) -> None:
+    """Poll the external-egress probe until it returns the expected exit code.
+
+    Waits for OVN-Kubernetes to converge on the desired state in the data plane:
+    policy enforcement after the EgressFirewall is created and policy removal after
+    it is deleted are both asynchronous (controller -> OVN NBDB -> ovn-northd -> SBDB
+    -> the node's ovn-controller -> OVS flows), so neither is effective the moment
+    the resource object changes.
+
+    Args:
+        exec_pod: Predictor pod to run the probe in.
+        expected_rc: Probe exit code to wait for; _EGRESS_PROBE_BLOCKED_RC waits for
+            the policy to block external egress, _EGRESS_PROBE_ALLOWED_RC waits for
+            egress to be allowed again after policy removal.
+
+    Raises:
+        AssertionError: If the probe fails with an unexpected exit code.
+        Failed: If the expected exit code is not observed within the timeout.
+    """
+    waiting_for_blocked = expected_rc == _EGRESS_PROBE_BLOCKED_RC
+    success_event = (
+        "egress restriction enforced in the data plane"
+        if waiting_for_blocked
+        else "egress restriction removed from the data plane"
+    )
+    pending_event = (
+        "egress restriction not enforced yet, retrying probe"
+        if waiting_for_blocked
+        else "egress restriction not removed yet, retrying probe"
+    )
+    timeout_message = (
+        f"Outbound TCP connection to {_EXTERNAL_EGRESS_IP}:443 was still allowed "
+        f"{_EGRESS_ENFORCEMENT_TIMEOUT_S}s after the egress restriction was applied; "
+        "external internet access must be blocked"
+        if waiting_for_blocked
+        else (
+            f"Outbound TCP connection to {_EXTERNAL_EGRESS_IP}:443 was still blocked "
+            f"{_EGRESS_ENFORCEMENT_TIMEOUT_S}s after the EgressFirewall was deleted; "
+            "either OVN-Kubernetes has not removed the policy yet, or the external "
+            "endpoint became unreachable on its own and the block observed during the "
+            "test cannot be attributed to the EgressFirewall"
+        )
+    )
+    wait_start = time.monotonic()
+    try:
+        for probe_result in TimeoutSampler(
+            wait_timeout=_EGRESS_ENFORCEMENT_TIMEOUT_S,
+            sleep=_EGRESS_ENFORCEMENT_POLL_INTERVAL_S,
+            func=_exec_egress_probe,
+            exec_pod=exec_pod,
+        ):
+            if probe_result.rc == expected_rc:
+                LOGGER.info(
+                    event=success_event,
+                    external_ip=_EXTERNAL_EGRESS_IP,
+                    observed_after_s=round(time.monotonic() - wait_start, 1),
+                )
+                return
+            assert probe_result.rc in (_EGRESS_PROBE_ALLOWED_RC, _EGRESS_PROBE_BLOCKED_RC), (
+                f"Egress probe returned unexpected exit code {probe_result.rc} "
+                f"(stdout={probe_result.stdout!r}, stderr={probe_result.stderr!r}); "
+                "expected a successful or a blocked external connection"
+            )
+            LOGGER.debug(
+                event=pending_event,
+                external_ip=_EXTERNAL_EGRESS_IP,
+                enforcement_timeout_s=_EGRESS_ENFORCEMENT_TIMEOUT_S,
+            )
+    except TimeoutExpiredError as sampler_expired:
+        pytest.fail(f"{timeout_message} ({sampler_expired})")
+
+
 @pytest.mark.vllm_omni_nvidia_single_gpu
 @pytest.mark.parametrize(
     "model_namespace, s3_models_storage_uri, vllm_omni_serving_runtime, vllm_omni_inference_service",
@@ -145,8 +274,8 @@ class TestVllmOmniTtsQwen3:
 
     Covers multi-format TTS synthesis, single-word edge case, invalid payload
     handling, and consolidated security/RBAC tests: no PII in logs, safetensors-only
-    model format, egress NetworkPolicy, Cluster Admin CRUD, Namespace-Scoped User
-    read-only access, and Monitoring User metrics access.
+    model format, external egress isolation via EgressFirewall, Cluster Admin CRUD,
+    Namespace-Scoped User read-only access, and Monitoring User metrics access.
     """
 
     @pytest.mark.parametrize(
@@ -409,38 +538,56 @@ class TestVllmOmniTtsQwen3:
             safetensors_files=find_st_result.stdout.strip(),
         )
 
-    def test_vllm_omni_egress_network_policy_blocks_external(
+    def test_vllm_omni_egress_firewall_blocks_external(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
         vllm_omni_inference_service: InferenceService,
         vllm_omni_isvc_url: str,
     ) -> None:
-        """Verify egress NetworkPolicy blocks external traffic while TTS inference continues.
+        """Verify an EgressFirewall blocks external traffic while TTS inference continues.
 
         Given a deployed vLLM-Omni InferenceService with weights already loaded from S3
-        When an egress NetworkPolicy is applied restricting outbound traffic to cluster-internal
-             pods on ports 443 and 6443 only
-        Then TTS inference via /v1/audio/speech returns HTTP 200 (weights are in pod memory,
-             served through the OpenShift Route), and a direct TCP connection from the predictor
-             pod to an external IP (1.1.1.1:443) fails with a timeout.
+             and external internet reachable from the predictor pod
+        When an OVN EgressFirewall denying public-internet egress is applied to the model
+             namespace and OVN-Kubernetes has enforced it in the data plane
+        Then a direct TCP connection from the predictor pod to an external IP (1.1.1.1:443) is
+             blocked, and TTS inference via /v1/audio/speech returns HTTP 200 (weights are in
+             pod memory, served through the OpenShift Route). After the EgressFirewall is
+             deleted, external connectivity is restored, attributing the block to the policy.
         """
+        # An EgressFirewall is used instead of a NetworkPolicy because odh-model-controller
+        # creates a per-InferenceService NetworkPolicy that allows all egress, and
+        # NetworkPolicy rules are additive — a restrictive NetworkPolicy can never block a
+        # predictor pod that is also selected by the allow-all policy.
         isvc_url = vllm_omni_isvc_url
         model_name = vllm_omni_inference_service.name
 
-        with NetworkPolicy(
+        predictor_pods = get_predictor_pods_or_fail(client=admin_client, isvc=vllm_omni_inference_service)
+        exec_pod = ExtPod(
             client=admin_client,
-            name="vllm-omni-egress-restrict",
+            name=predictor_pods[0].name,
+            namespace=predictor_pods[0].namespace,
+        )
+
+        # Baseline: external egress must be reachable before the restriction is applied,
+        # otherwise a blocked probe afterwards cannot be attributed to the EgressFirewall.
+        baseline_probe = _exec_egress_probe(exec_pod=exec_pod)
+        assert baseline_probe.rc == _EGRESS_PROBE_ALLOWED_RC, (
+            f"Outbound TCP connection to {_EXTERNAL_EGRESS_IP}:443 is not reachable from the "
+            f"predictor pod before the EgressFirewall is applied (probe exit code "
+            f"{baseline_probe.rc}, stderr={baseline_probe.stderr!r}); the test cannot verify "
+            "that the EgressFirewall is what blocks external egress"
+        )
+
+        with EgressFirewall(
+            client=admin_client,
+            name="default",
             namespace=model_namespace.name,
-            pod_selector={},
-            policy_types=["Egress"],
-            egress=[
-                {
-                    "to": [{"namespaceSelector": {}}],
-                    "ports": [{"port": 443, "protocol": "TCP"}, {"port": 6443, "protocol": "TCP"}],
-                },
-            ],
+            egress=_EGRESS_FIREWALL_RULES,
         ):
+            _wait_for_egress_probe_result(exec_pod=exec_pod, expected_rc=_EGRESS_PROBE_BLOCKED_RC)
+
             tts_payload: dict[str, str] = {
                 "model": model_name,
                 "input": "Egress policy verification.",
@@ -453,42 +600,19 @@ class TestVllmOmniTtsQwen3:
                 timeout=60,
             )
             assert inference_response.status_code == 200, (
-                f"TTS inference failed after egress NetworkPolicy applied: "
+                f"TTS inference failed after EgressFirewall applied: "
                 f"HTTP {inference_response.status_code}. "
                 "Weights are already in pod memory — inference must not require external access."
             )
 
-            predictor_pods = get_predictor_pods_or_fail(client=admin_client, isvc=vllm_omni_inference_service)
-
-            exec_pod = ExtPod(
-                client=admin_client,
-                name=predictor_pods[0].name,
-                namespace=predictor_pods[0].namespace,
+            LOGGER.info(
+                event="egress firewall blocks external traffic; inference continues",
             )
 
-            egress_probe = exec_pod.execute(
-                command=[
-                    "python3",
-                    "-c",
-                    (
-                        "import socket, sys; "
-                        f"s = socket.socket(); s.settimeout({_EGRESS_PROBE_CONNECT_TIMEOUT_S}); "
-                        f"s.connect(('{_EXTERNAL_EGRESS_IP}', 443)); "
-                        "sys.exit(0)"
-                    ),
-                ],
-                container=Containers.KSERVE_CONTAINER_NAME,
-                timeout=_EGRESS_PROBE_CONNECT_TIMEOUT_S + 15,
-            )
-            assert egress_probe.rc != 0, (
-                f"Outbound TCP connection to {_EXTERNAL_EGRESS_IP}:443 was NOT blocked by "
-                f"the egress NetworkPolicy (exit code {egress_probe.rc}). "
-                "The NetworkPolicy must restrict external internet access."
-            )
-
-        LOGGER.info(
-            event="egress NetworkPolicy blocks external traffic; inference continues",
-        )
+        # Attribution check: egress must be allowed again once the policy is deleted,
+        # proving the block was caused by the EgressFirewall and not by the external
+        # endpoint having become independently unreachable after the baseline probe.
+        _wait_for_egress_probe_result(exec_pod=exec_pod, expected_rc=_EGRESS_PROBE_ALLOWED_RC)
 
     def test_vllm_omni_cluster_admin_crud_serving_runtime(
         self,
