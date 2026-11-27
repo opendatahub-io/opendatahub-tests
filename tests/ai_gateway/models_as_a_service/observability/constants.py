@@ -57,9 +57,27 @@ DSCI_USAGE_LOGS_PIPELINE_CONDITIONS: tuple[str, ...] = (
     "UsageLogsCollectorAvailable",
 )
 DSCI_USAGE_LOGS_CONDITIONS_WAIT_TIMEOUT: int = 600
+# DSCI reporting the usage-logs conditions True does not mean the pipeline is settled: the
+# odh-observability Monitoring reconciler periodically re-applies its desired state, and a
+# LokiStack component rollout landing right after readiness can still flip it to not-ready and
+# tear down the usage-logs collector for a few minutes before recreating it (RHOAIENG-99404-
+# adjacent churn, not a one-off). Waiting out a window at least as long as that churn's observed
+# recovery time before sending test traffic avoids false failures from records dropped during a
+# collector teardown/recreate that started moments after this fixture declared the pipeline ready.
+USAGE_LOGS_PIPELINE_SETTLE_PERIOD: int = 180
 USAGE_LOGS_PROPAGATION_TIMEOUT: int = 300
 USAGE_LOGS_PROPAGATION_SLEEP: int = 15
 USAGE_LOGS_INFERENCE_CALLS: int = 3
+# Fixed, intentionally long prompt reused verbatim by usage-log tests that need a vLLM
+# automatic-prefix-caching hit on the 2nd+ identical call: long enough to span at least one full
+# KV-cache block so the cache credits whole blocks. vLLM's CPU backend defaults to a 128-token
+# block_size (vs. 16 on GPU backends); a shorter prompt tokenizes under that threshold and never
+# gets a cache hit credited no matter how many identical calls are sent. Repeating the sentence
+# keeps prompt_tokens comfortably above 128 (verified ~177 tokens with the TinyLlama tokenizer).
+USAGE_LOGS_CACHE_HIT_PROMPT: str = (
+    "This is a fixed, repeated prompt used by the MaaS usage-logs tests to deterministically "
+    "trigger a vLLM automatic prefix-cache hit on the second and later identical inference calls. "
+) * 4
 # Token quota of the dedicated rate-limit subscription: small enough to be exhausted within a
 # few inference calls, so the gateway starts rejecting requests with HTTP 429.
 USAGE_LOGS_RATE_LIMIT_TOKENS_PER_MINUTE: int = 16
@@ -107,10 +125,30 @@ def loki_usage_successful_requests_query(model: str) -> str:
 
 def loki_usage_tokens_query(model: str) -> str:
     """Build a LogQL query summing usage-logged total tokens for a model's successful responses."""
+    return _loki_usage_token_field_query(model=model, field_name="tokens_total")
+
+
+def loki_usage_prompt_tokens_query(model: str) -> str:
+    """Build a LogQL query summing usage-logged prompt (input) tokens for a model's successful responses."""
+    return _loki_usage_token_field_query(model=model, field_name="tokens_prompt")
+
+
+def loki_usage_completion_tokens_query(model: str) -> str:
+    """Build a LogQL query summing usage-logged completion (output) tokens for a model's successful responses."""
+    return _loki_usage_token_field_query(model=model, field_name="tokens_completion")
+
+
+def loki_usage_cached_tokens_query(model: str) -> str:
+    """Build a LogQL query summing usage-logged cached (prefix-reuse) tokens for a model's successful responses."""
+    return _loki_usage_token_field_query(model=model, field_name="tokens_cached")
+
+
+def _loki_usage_token_field_query(model: str, field_name: str) -> str:
+    """Build a LogQL query summing a token-count field for a model's successful (hit) responses."""
     return (
         f'sum(sum_over_time({{{LOKI_SERVICE_NAME_LABEL}="{USAGE_LOGS_SERVICE_NAME}", '
         f'{LOKI_MODEL_LABEL}="{model}", {LOKI_RESPONSE_TYPE_LABEL}="{LOKI_RESPONSE_TYPE_HIT}"}} '
-        f"| unwrap tokens_total [{LOKI_QUERY_RANGE_WINDOW}]))"
+        f"| unwrap {field_name} [{LOKI_QUERY_RANGE_WINDOW}]))"
     )
 
 
