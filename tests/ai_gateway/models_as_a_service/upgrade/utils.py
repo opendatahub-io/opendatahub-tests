@@ -7,6 +7,7 @@ from typing import Any, TypedDict
 import pytest
 import requests
 import structlog
+from kubernetes.client.rest import ApiException as NotFoundError
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.custom_resource_definition import CustomResourceDefinition
@@ -370,7 +371,7 @@ def legacy_owned_resources(
     for resource in resource_class.get(client=client, namespace=namespace):
         try:
             owner_references = resource.instance.metadata.ownerReferences or []
-        except Exception as e:
+        except (NotFoundError, AttributeError, KeyError) as e:
             LOGGER.debug(f"Skipping resource {resource.name}: unable to read instance metadata: {e}")
             continue
         if any(
@@ -502,7 +503,7 @@ def verify_no_legacy_owned_httproutes(
     for http_route in HTTPRoute.get(client=client, namespace=namespace):
         try:
             owner_references = http_route.instance.metadata.ownerReferences or []
-        except Exception as e:
+        except (NotFoundError, AttributeError, KeyError) as e:
             LOGGER.debug(f"Skipping HTTPRoute {http_route.name}: unable to read instance metadata: {e}")
             continue
         if any(
