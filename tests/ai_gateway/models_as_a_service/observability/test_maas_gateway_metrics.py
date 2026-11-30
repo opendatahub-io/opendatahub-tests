@@ -3,23 +3,28 @@
 from collections.abc import Generator
 from typing import Any
 
-import portforward
 import pytest
 import requests
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.dsc_initialization import DSCInitialization
 from ocp_resources.maas_subscription import MaaSSubscription
-from ocp_resources.service import Service
+from ocp_resources.route import Route
 from ocp_resources.service_monitor import ServiceMonitor
 from timeout_sampler import TimeoutSampler
 
 from tests.ai_gateway.models_as_a_service.observability.constants import (
     METRICS_POLL_TIMEOUT,
+    RHOAI_THANOS_QUERIER_ROUTE_NAME,
     USAGE_LOGS_RATE_LIMIT_MAX_CALLS,
     USAGE_LOGS_RATE_LIMIT_TOKENS_PER_MINUTE,
     limitador_scrape_target_up_query,
 )
-from tests.ai_gateway.models_as_a_service.observability.utils import send_non_streaming_inference_calls
+from tests.ai_gateway.models_as_a_service.observability.utils import (
+    resolve_kuadrant_namespace,
+    send_non_streaming_inference_calls,
+)
+from utilities.certificates_utils import create_ca_bundle_file
+from utilities.infra import get_openshift_token
 
 COUNTER_NAMES = ("authorized_calls_total", "authorized_hits_total", "limited_calls_total")
 
@@ -27,54 +32,46 @@ COUNTER_NAMES = ("authorized_calls_total", "authorized_hits_total", "limited_cal
 @pytest.fixture
 def maas_metrics_thanos(
     admin_client: DynamicClient,
-    kubconfig_filepath: str,
     maas_monitoring_namespace: str,
     dsci_resource: DSCInitialization,
     limitador_service_monitor: ServiceMonitor,
     limitador_deployed: None,
-) -> Generator[tuple[requests.Session, str]]:
-    """Connect to the RHOAI Thanos service for unfiltered PromQL queries."""
+) -> Generator[tuple[requests.Session, str, str]]:
+    """Connect to the RHOAI Thanos route with the Limitador namespace authorized."""
     dsci_resource.wait_for_condition(condition="MonitoringStackAvailable", status="True", timeout=600)
-    service = Service(
+    route = Route(
         client=admin_client,
-        name="thanos-querier-data-science-thanos-querier",
+        name=RHOAI_THANOS_QUERIER_ROUTE_NAME,
         namespace=maas_monitoring_namespace,
     )
-    service.wait(timeout=300)
-    with (
-        portforward.forward(
-            namespace=maas_monitoring_namespace,
-            pod_or_service=service.name,
-            from_port=0,
-            to_port=10902,
-            config_path=kubconfig_filepath,
-            bind_ip="127.0.0.1",
-            waiting=2,
-        ) as forwarder,
-        requests.Session() as session,
-    ):
+    route.wait(timeout=300)
+    rbac_namespace = resolve_kuadrant_namespace(admin_client=admin_client)
+    with requests.Session() as session:
         session.trust_env = False
-        endpoint = f"http://127.0.0.1:{forwarder.from_port}/api/v1/query"
+        session.verify = create_ca_bundle_file(client=admin_client)
+        session.headers.update({"Authorization": f"Bearer {get_openshift_token()}"})
+        endpoint = f"https://{route.instance.spec.host}/api/v1/query"
         for samples in TimeoutSampler(
             wait_timeout=METRICS_POLL_TIMEOUT,
             sleep=10,
             func=_query_metrics,
             session=session,
             endpoint=endpoint,
+            rbac_namespace=rbac_namespace,
             query=f"max({limitador_scrape_target_up_query()})",
         ):
             if samples and float(samples[0]["value"][1]) > 0:
                 break
         else:
             pytest.fail("Limitador scrape target did not become healthy in RHOAI Thanos")
-        yield session, endpoint
+        yield session, endpoint, rbac_namespace
 
 
-def _query_metrics(session: requests.Session, endpoint: str, query: str) -> list[dict[str, Any]]:
+def _query_metrics(session: requests.Session, endpoint: str, rbac_namespace: str, query: str) -> list[dict[str, Any]]:
     """Return a complete Thanos instant vector for a PromQL expression."""
     response = session.get(
         url=endpoint,
-        params={"query": query, "partial_response": "false"},
+        params={"query": query, "namespace": rbac_namespace, "partial_response": "false"},
         timeout=30,
         allow_redirects=False,
     )
@@ -86,13 +83,16 @@ def _query_metrics(session: requests.Session, endpoint: str, query: str) -> list
     return result["data"]["result"]
 
 
-def _counter_snapshot(session: requests.Session, endpoint: str, subscription: str) -> dict[str, float]:
+def _counter_snapshot(
+    session: requests.Session, endpoint: str, rbac_namespace: str, subscription: str
+) -> dict[str, float]:
     """Sum each Limitador counter for one dedicated subscription."""
     values = {}
     for counter_name in COUNTER_NAMES:
         samples = _query_metrics(
             session=session,
             endpoint=endpoint,
+            rbac_namespace=rbac_namespace,
             query=f'sum({counter_name}{{subscription="{subscription}"}})',
         )
         values[counter_name] = float(samples[0]["value"][1]) if samples else 0.0
@@ -113,15 +113,17 @@ def test_subscription_limitador_counters_after_inference(
     usage_logs_rate_limit_subscription: MaaSSubscription,
     request_model_id: str,
     logged_model: str,
-    maas_metrics_thanos: tuple[requests.Session, str],
+    maas_metrics_thanos: tuple[requests.Session, str, str],
 ) -> None:
     """Given a subscription with a small token quota and healthy Limitador scraping,
     when governed inference succeeds and then receives HTTP 429 responses,
     then its authorized calls, authorized hits, and limited calls rise in Thanos.
     """
-    metrics_session, endpoint = maas_metrics_thanos
+    metrics_session, endpoint, rbac_namespace = maas_metrics_thanos
     subscription = usage_logs_rate_limit_subscription.name
-    before = _counter_snapshot(session=metrics_session, endpoint=endpoint, subscription=subscription)
+    before = _counter_snapshot(
+        session=metrics_session, endpoint=endpoint, rbac_namespace=rbac_namespace, subscription=subscription
+    )
 
     successful_calls, rate_limited_calls, _ = send_non_streaming_inference_calls(
         request_session_http=request_session_http,
@@ -145,6 +147,7 @@ def test_subscription_limitador_counters_after_inference(
         func=_counter_snapshot,
         session=metrics_session,
         endpoint=endpoint,
+        rbac_namespace=rbac_namespace,
         subscription=subscription,
     ):
         if (
