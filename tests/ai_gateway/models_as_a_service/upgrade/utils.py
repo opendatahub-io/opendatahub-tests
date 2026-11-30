@@ -370,7 +370,8 @@ def legacy_owned_resources(
     for resource in resource_class.get(client=client, namespace=namespace):
         try:
             owner_references = resource.instance.metadata.ownerReferences or []
-        except Exception:
+        except Exception as e:
+            LOGGER.debug(f"Skipping resource {resource.name}: unable to read instance metadata: {e}")
             continue
         if any(
             owner_ref_is_legacy_external_model(owner_ref=owner_ref, model_name=model_name)
@@ -501,7 +502,8 @@ def verify_no_legacy_owned_httproutes(
     for http_route in HTTPRoute.get(client=client, namespace=namespace):
         try:
             owner_references = http_route.instance.metadata.ownerReferences or []
-        except Exception:
+        except Exception as e:
+            LOGGER.debug(f"Skipping HTTPRoute {http_route.name}: unable to read instance metadata: {e}")
             continue
         if any(
             owner_ref_is_legacy_external_model(owner_ref=owner_ref, model_name=model_name)
