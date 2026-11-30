@@ -11,10 +11,10 @@ from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.workbenches.utils import (
     SKIP_EXPECTED_LEGACY_WORKBENCHES,
-    SKIP_EXPECTED_WORKBENCHES_NOT_MANAGED,
     expected_skip,
+    skip_if_workbenches_not_managed,
+    workbenches_operator_is_deployed,
 )
-from utilities.constants import DscComponents
 from utilities.resources.workbenches import Workbenches
 
 
@@ -23,18 +23,11 @@ from utilities.resources.workbenches import Workbenches
 def test_workbenches_module_health(admin_client: DynamicClient, dsc_resource: DataScienceCluster) -> None:
     """Given a modular platform with Workbenches managed in the DSC.
 
-    When the platform provisions the singleton and publishes its configuration.
-    Then the module is ready for the current generation and reports the configured platform release.
+    When the platform deploys the operator and provisions the singleton and its configuration.
+    Then the operator exists and the module is ready for the current generation and platform release.
     """
     dsc = dsc_resource.instance.to_dict()
-    management_state = dsc.get("spec", {}).get("components", {}).get("workbenches", {}).get("managementState")
-    if management_state != DscComponents.ManagementState.MANAGED:
-        pytest.skip(
-            expected_skip(
-                prefix=SKIP_EXPECTED_WORKBENCHES_NOT_MANAGED,
-                detail=f"Workbenches is not managed in {dsc_resource.name}: managementState={management_state!r}",
-            )
-        )
+    skip_if_workbenches_not_managed(dsc=dsc)
 
     # The legacy controller also used the Workbenches API, so CRD presence cannot distinguish it.
     # Workbenches moved to a module in the 3.5 platform line (opendatahub-operator #3817).
@@ -49,10 +42,9 @@ def test_workbenches_module_health(admin_client: DynamicClient, dsc_resource: Da
                 )
             )
 
+    namespace = py_config["applications_namespace"]
     workbenches = Workbenches(client=admin_client, name="default-workbenches")
-    platform_config = ConfigMap(
-        client=admin_client, name="odh-workbenches-config", namespace=py_config["applications_namespace"]
-    )
+    platform_config = ConfigMap(client=admin_client, name="odh-workbenches-config", namespace=namespace)
     config_source = f"ConfigMap {platform_config.namespace}/{platform_config.name} data.platformVersion"
     last_observation = f"API {workbenches.api_version} not discovered"
     try:
@@ -91,7 +83,10 @@ def test_workbenches_module_health(admin_client: DynamicClient, dsc_resource: Da
                 and observed_generation == generation
                 and platform_version == expected_version
             ):
-                return
+                if workbenches_operator_is_deployed(client=admin_client, applications_namespace=namespace):
+                    return
+                last_observation = f"modular Workbenches Operator Deployment is not present in {namespace}"
+                continue
 
             last_observation = (
                 f"Ready={conditions.get('Ready')!r}; "
