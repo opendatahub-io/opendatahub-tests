@@ -1,9 +1,6 @@
 """Tests for NeMo Guardrails admin service auth segregation."""
 
 import http
-from collections.abc import Generator
-from contextlib import ExitStack
-from typing import Any
 
 import pytest
 import requests
@@ -15,7 +12,6 @@ from ocp_resources.route import Route
 from ocp_resources.service import Service
 
 from tests.ai_safety.nemo_guardrails.utils import get_nemo_guardrails_pod
-from utilities.general import generate_random_name
 from utilities.guardrails import get_auth_headers
 from utilities.resources.nemo_guardrails import NemoGuardrails
 
@@ -25,63 +21,6 @@ _USER_CONTAINER_NAME = "kube-rbac-proxy"
 _ADMIN_DOWNSTREAM_PORT = 8444
 _ADMIN_HEALTH_PORT = 9445
 _ADMIN_SERVICE_PORT = 444
-
-
-@pytest.fixture
-def nemo_admin_caller_pod(
-    request: pytest.FixtureRequest,
-    caller_type: str,
-    admin_client: DynamicClient,
-    model_namespace: Namespace,
-) -> Generator[Pod, Any, Any]:
-    """Create a curl caller pod in the target or the configured external namespace."""
-    caller_namespace = model_namespace
-    service_account_name = None
-    if caller_type == "cross_namespace":
-        caller_namespace = request.getfixturevalue(argname="nemo_guardrails_external_caller_namespace")
-        service_account = request.getfixturevalue(argname="nemo_guardrails_external_caller_service_account")
-        request.getfixturevalue(argname="nemo_guardrails_external_caller_admin_role_binding")
-        service_account_name = service_account.name
-
-    namespace_name = caller_namespace.name
-    assert namespace_name is not None, "Caller namespace must have a name"
-    with ExitStack() as stack:
-        pod_name = generate_random_name(prefix="nemo-admin-caller")
-        pod = stack.enter_context(
-            cm=Pod(
-                client=admin_client,
-                name=pod_name,
-                namespace=namespace_name,
-                service_account_name=service_account_name,
-                label={"app": "external-namespace-caller-pod"},
-                containers=[
-                    {
-                        "name": pod_name,
-                        "image": "image-registry.openshift-image-registry.svc:5000/openshift/tools:latest",
-                        "imagePullPolicy": "Always",
-                        "args": ["sleep", "infinity"],
-                        "securityContext": {
-                            "allowPrivilegeEscalation": False,
-                            "seccompProfile": {"type": "RuntimeDefault"},
-                            "capabilities": {"drop": ["ALL"]},
-                        },
-                    }
-                ],
-            )
-        )
-        pod.wait_for_condition(condition="Ready", status="True")
-        yield pod
-
-
-@pytest.fixture
-def nemo_guardrails_admin_access_cr(request: pytest.FixtureRequest, caller_type: str) -> NemoGuardrails:
-    """Return the auth-enabled CR configured for the selected caller namespace."""
-    fixture_name = (
-        "nemo_guardrails_presidio_auth_cross_namespace"
-        if caller_type == "cross_namespace"
-        else "nemo_guardrails_presidio_auth"
-    )
-    return request.getfixturevalue(argname=fixture_name)
 
 
 def _namespace_name(namespace: Namespace) -> str:
