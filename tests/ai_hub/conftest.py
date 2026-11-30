@@ -85,7 +85,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         ).instance.spec.components.modelregistry.registriesNamespace
 
     # Since clusters are not heterogeneous, all nodes share the same architecture
-    nodes = list(Node.get(dyn_client=client))
+    nodes = list(Node.get(client=client))
     cluster_architecture = nodes[0].instance.status.nodeInfo.architecture
     py_config["cluster_architecture"] = cluster_architecture
     if cluster_architecture in ("s390x", "ppc64le"):
@@ -367,14 +367,13 @@ def updated_oauth_config(
         updated_providers = identity_providers + [new_idp]
 
         LOGGER.info("Updating OAuth")
-        identity_providers_patch = ResourceEditor(patches={oauth: {"spec": {"identityProviders": updated_providers}}})
-        identity_providers_patch.update(backup_resources=True)
-        # Wait for OAuth server to be ready
-        wait_for_oauth_openshift_deployment(client=admin_client)
-        LOGGER.info(f"Added IDP {user_credentials_rbac['idp_name']} to OAuth configuration")
-        yield
-        identity_providers_patch.restore()
-        wait_for_oauth_openshift_deployment(client=admin_client)
+        try:
+            with ResourceEditor(patches={oauth: {"spec": {"identityProviders": updated_providers}}}):
+                wait_for_oauth_openshift_deployment(client=admin_client)
+                LOGGER.info(f"Added IDP {user_credentials_rbac['idp_name']} to OAuth configuration")
+                yield
+        finally:
+            wait_for_oauth_openshift_deployment(client=admin_client)
 
 
 @pytest.fixture(scope="module")
