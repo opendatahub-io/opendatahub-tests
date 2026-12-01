@@ -72,7 +72,7 @@ class TestMaaSGuardrailFailClosed:
                 model_ref=guardrails_model_ref,
             )
 
-        assert selection["error"] == "guardrail_unavailable"
+        assert selection["error"] == GUARDRAIL_UNAVAILABLE_ERROR
         assert "selectedGuardrailChecks" not in selection, f"Selection returned partial checks: {selection}"
 
     @pytest.mark.tier1
@@ -125,7 +125,7 @@ class TestMaaSGuardrailFailClosed:
                 model_ref=guardrails_model_ref,
             )
 
-        assert selection["error"] == "guardrail_unavailable"
+        assert selection["error"] == GUARDRAIL_UNAVAILABLE_ERROR
         assert "selectedGuardrailChecks" not in selection, f"Selection returned partial checks: {selection}"
 
     @pytest.mark.tier1
@@ -164,7 +164,7 @@ class TestMaaSGuardrailFailClosed:
                 model_ref=guardrails_model_ref,
             )
 
-        assert selection["error"] == "guardrail_unavailable"
+        assert selection["error"] == GUARDRAIL_UNAVAILABLE_ERROR
         assert "selectedGuardrailChecks" not in selection, f"Selection returned partial checks: {selection}"
 
 
@@ -214,7 +214,10 @@ class TestMaaSGuardrailProviderRemoval:
             f"Clean prompt rejected before provider removal: status={allowed_response.status_code}"
         )
 
-        guardrails_nemo_server.clean_up()
+        assert guardrails_nemo_server.delete(wait=True), (
+            f"Failed to delete NemoGuardrails {guardrails_nemo_server.name} "
+            f"in namespace {guardrails_nemo_server.namespace}"
+        )
 
         wait_for_ai_guardrail_binding_withdrawn(
             ai_guardrail=pii_ai_guardrail,

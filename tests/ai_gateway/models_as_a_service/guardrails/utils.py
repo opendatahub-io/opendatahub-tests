@@ -19,6 +19,7 @@ from tests.ai_gateway.models_as_a_service.guardrails.constants import (
     ECHO_SIM_PORT,
     GUARDRAIL_CHECK_HEADER_PREFIX,
     GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS,
+    GUARDRAIL_UNAVAILABLE_ERROR,
     MAAS_API_SELECTION_PATH,
 )
 from tests.ai_gateway.models_as_a_service.praxis.constants import (
@@ -562,7 +563,7 @@ def wait_for_guardrail_unavailable_selection(
         maas_api_infra_namespace=maas_api_infra_namespace,
         subscription=subscription,
         model_ref=model_ref,
-        is_expected=lambda selection: selection.get("error") == "guardrail_unavailable",
+        is_expected=lambda selection: selection.get("error") == GUARDRAIL_UNAVAILABLE_ERROR,
         description="MaaS selection to fail closed for an unavailable guardrail",
         requested_subscription=subscription.name,
     )
