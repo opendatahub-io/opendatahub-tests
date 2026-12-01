@@ -689,7 +689,6 @@ def _kuadrant_condition_fields(condition: object) -> tuple[Any, Any]:
 
 def _auth_policy_generation_synced(*, auth_policy: AuthPolicy) -> bool:
     """True when Kuadrant has applied the current AuthPolicy spec (status.observedGeneration == metadata.generation)."""
-    auth_policy.get()
     metadata = auth_policy.instance.metadata
     status = auth_policy.instance.status or {}
     if isinstance(metadata, dict):
@@ -713,7 +712,6 @@ def _gateway_auth_policy_reconciled(
     auth_policy = AuthPolicy(client=admin_client, name=policy_name, namespace=namespace)
     if not auth_policy.exists:
         return False
-    auth_policy.get()
     if not _auth_policy_generation_synced(auth_policy=auth_policy):
         return False
     status = auth_policy.instance.status or {}
@@ -757,7 +755,7 @@ def wait_for_tenant_gateway_maas_auth_policy(
         for _ in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=auth_policy.get,
+            func=lambda: auth_policy.exists,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
         ):
             if not auth_policy.exists:
@@ -1191,10 +1189,7 @@ def _format_status_conditions(conditions: Any) -> str:
 
 def _maas_auth_policy_status_snapshot(auth_policy: MaaSAuthPolicy) -> str:
     if not auth_policy.exists:
-        auth_policy.get()
-    if not auth_policy.exists:
         return f"MaaSAuthPolicy '{auth_policy.namespace}/{auth_policy.name}': not found"
-    auth_policy.get()
     metadata = auth_policy.instance.metadata
     status = auth_policy.instance.status
     generation = getattr(metadata, "generation", None)
@@ -1221,16 +1216,10 @@ def _gateway_maas_auth_policy_status_snapshot(
         namespace=gateway_namespace,
     )
     if not gateway_policy.exists:
-        try:
-            gateway_policy.get()
-        except NotFoundError, ResourceNotFoundError:
-            return (
-                f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found "
-                "(maas-controller may not have created it yet)"
-            )
-    if not gateway_policy.exists:
-        return f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found"
-    gateway_policy.get()
+        return (
+            f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found "
+            "(maas-controller may not have created it yet)"
+        )
     metadata = gateway_policy.instance.metadata or {}
     status = gateway_policy.instance.status or {}
     if not isinstance(metadata, dict):
@@ -1252,10 +1241,7 @@ def _gateway_maas_auth_policy_status_snapshot(
 
 def _maas_subscription_status_snapshot(subscription: MaaSSubscription) -> str:
     if not subscription.exists:
-        subscription.get()
-    if not subscription.exists:
         return f"MaaSSubscription '{subscription.namespace}/{subscription.name}': not found"
-    subscription.get()
     metadata = subscription.instance.metadata
     status = subscription.instance.status
     generation = getattr(metadata, "generation", None)
@@ -1447,7 +1433,7 @@ def wait_for_httproute_accepted_on_gateway(
         for _ in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=route.get,
+            func=lambda: route.exists,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
         ):
             if httproute_accepted_on_gateway(
