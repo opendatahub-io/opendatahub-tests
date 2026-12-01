@@ -1154,7 +1154,22 @@ def maas_gateway_api(
                 }
             }
         ):
-            gw.wait_for_condition(condition="Programmed", status="True", timeout=300)
+
+            def current_gateway() -> dict[str, Any]:
+                return gw.instance.to_dict()
+
+            for gateway_sample in TimeoutSampler(
+                wait_timeout=300,
+                sleep=1,
+                func=current_gateway,
+            ):
+                if any(
+                    condition.get("type") == "Programmed"
+                    and condition.get("status") == "True"
+                    and condition.get("observedGeneration") == gateway_sample["metadata"]["generation"]
+                    for condition in gateway_sample.get("status", {}).get("conditions", [])
+                ):
+                    break
             yield
     else:
         LOGGER.info(f"Creating gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
