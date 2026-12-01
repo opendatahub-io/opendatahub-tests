@@ -53,9 +53,11 @@ def validate_configmap_exists(configmap: ConfigMap) -> None:
     assert configmap.exists, f"ConfigMap {configmap.name} does not exist in namespace {configmap.namespace}"
 
 
-# Probes whose target port the kubelet connects to. An exec probe runs a command and has
+# Probes whose target port the kubelet connects to, spelled as the API fields the resource
+# instance carries: `Deployment.instance` is a dynamic object that keeps the API keys, so
+# the model aliases (`liveness_probe`) read as None. An exec probe runs a command and has
 # no port, so it is not checked here.
-PORT_PROBES: tuple[str, ...] = ("liveness_probe", "readiness_probe", "startup_probe")
+PORT_PROBES: tuple[str, ...] = ("livenessProbe", "readinessProbe", "startupProbe")
 
 
 def validate_probes_target_declared_ports(deployment: Deployment) -> None:
@@ -72,13 +74,13 @@ def validate_probes_target_declared_ports(deployment: Deployment) -> None:
         AssertionError: If a probe targets a port its own container does not declare.
     """
     for container in deployment.instance.spec.template.spec.containers:
-        declared_ports = [port.container_port for port in container.ports or []]
+        declared_ports = [port.containerPort for port in container.ports or []]
         declared_names = [port.name for port in container.ports or [] if port.name]
         for probe_name in PORT_PROBES:
             probe = getattr(container, probe_name, None)
             if probe is None:
                 continue
-            handler = probe.http_get or probe.tcp_socket or getattr(probe, "grpc", None)
+            handler = probe.httpGet or probe.tcpSocket or probe.grpc
             if handler is None:
                 continue
             target = handler.port
