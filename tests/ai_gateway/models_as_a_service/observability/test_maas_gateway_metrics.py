@@ -10,7 +10,7 @@ from ocp_resources.dsc_initialization import DSCInitialization
 from ocp_resources.maas_subscription import MaaSSubscription
 from ocp_resources.route import Route
 from ocp_resources.service_monitor import ServiceMonitor
-from timeout_sampler import TimeoutSampler
+from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.ai_gateway.models_as_a_service.observability.constants import (
     METRICS_POLL_TIMEOUT,
@@ -47,7 +47,6 @@ def maas_metrics_thanos(
     route.wait(timeout=300)
     rbac_namespace = resolve_kuadrant_namespace(admin_client=admin_client)
     with requests.Session() as session:
-        session.trust_env = False
         session.verify = create_ca_bundle_file(client=admin_client)
         session.headers.update({"Authorization": f"Bearer {get_openshift_token()}"})
         endpoint = f"https://{route.instance.spec.host}/api/v1/query"
@@ -141,21 +140,27 @@ def test_subscription_limitador_counters_after_inference(
     )
 
     after = before
-    for after in TimeoutSampler(
-        wait_timeout=METRICS_POLL_TIMEOUT,
-        sleep=10,
-        func=_counter_snapshot,
-        session=metrics_session,
-        endpoint=endpoint,
-        rbac_namespace=rbac_namespace,
-        subscription=subscription,
-    ):
-        if (
-            after["authorized_calls_total"] > before["authorized_calls_total"]
-            and after["authorized_hits_total"] > before["authorized_hits_total"]
-            and after["limited_calls_total"] >= before["limited_calls_total"] + rate_limited_calls
+    try:
+        for after in TimeoutSampler(
+            wait_timeout=METRICS_POLL_TIMEOUT,
+            sleep=10,
+            func=_counter_snapshot,
+            session=metrics_session,
+            endpoint=endpoint,
+            rbac_namespace=rbac_namespace,
+            subscription=subscription,
         ):
-            break
+            if (
+                after["authorized_calls_total"] > before["authorized_calls_total"]
+                and after["authorized_hits_total"] > before["authorized_hits_total"]
+                and after["limited_calls_total"] >= before["limited_calls_total"] + rate_limited_calls
+            ):
+                break
+    except TimeoutExpiredError as err:
+        raise AssertionError(
+            f"Limitador counters did not reach expected deltas for {subscription}: {before} -> {after}; "
+            f"polling timed out: {err}"
+        ) from err
 
     assert after["authorized_calls_total"] > before["authorized_calls_total"], (
         f"authorized_calls_total did not increase for {subscription}: {before} -> {after}"
