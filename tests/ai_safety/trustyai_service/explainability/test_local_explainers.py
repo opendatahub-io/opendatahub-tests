@@ -16,181 +16,27 @@ Scope and limits:
   deployed model for the same stored row.
 """
 
-import math
 from http import HTTPStatus
-from typing import Any
 
 import pytest
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.trustyai_service import TrustyAIService
 
-from tests.ai_safety.trustyai_service.constants import (
-    EXPLAINABILITY_N_TRAINING_ROWS,
-    GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT,
-    GAUSSIAN_CREDIT_MODEL_INPUT_NAME,
-    LOCAL_EXPLAINER_TIMEOUT,
-)
 from tests.ai_safety.trustyai_service.explainability.utils import (
-    assert_common_explanation_response,
-    assert_finite_attributions,
-    assert_finite_number,
-    assert_matches_deployed_model,
+    LOCAL_EXPLAINER_HTTP_TIMEOUT,
+    assert_credential_absent,
     build_local_explanation_payload,
+    lime_explainer_config,
+    request_lime_explanation,
+    request_shap_explanation,
+    shap_explainer_config,
+    trustyai_client,
 )
-from tests.ai_safety.trustyai_service.trustyai_service_utils import TrustyAIServiceClient
 
-LOCAL_EXPLAINER_FEATURE_NAMES: set[str] = {
-    f"{GAUSSIAN_CREDIT_MODEL_INPUT_NAME}-{index}" for index in range(GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT)
-}
-LOCAL_EXPLAINER_HTTP_TIMEOUT: int = LOCAL_EXPLAINER_TIMEOUT + 60
 UNKNOWN_PREDICTION_ID: str = "missing-prediction-id"
-CREDENTIAL_BEARING_MODEL_URL: str = "https://user:secret@model.example"  # pragma: allowlist secret
-
-
-def _client(
-    admin_client: DynamicClient,
-    current_client_token: str,
-    trustyai_service: TrustyAIService,
-) -> TrustyAIServiceClient:
-    """Create an authenticated TrustyAI client for one explanation request."""
-    return TrustyAIServiceClient(
-        token=current_client_token,
-        service=trustyai_service,
-        client=admin_client,
-    )
-
-
-def _lime_explainer_config() -> dict[str, Any]:
-    """Return bounded LIME options without confidence bootstrap work."""
-    return {
-        "num_samples": 100,
-        "num_features": GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT,
-        "n_training_rows": EXPLAINABILITY_N_TRAINING_ROWS,
-        "timeout": LOCAL_EXPLAINER_TIMEOUT,
-        "seed": 123,
-    }
-
-
-def _shap_explainer_config() -> dict[str, Any]:
-    """Return bounded KernelSHAP options with exact identity-link additivity."""
-    return {
-        "n_samples": 100,
-        "n_training_rows": EXPLAINABILITY_N_TRAINING_ROWS,
-        "timeout": LOCAL_EXPLAINER_TIMEOUT,
-        "seed": 123,
-        "link": "IDENTITY",
-        "regularizer": 0,
-    }
-
-
-def _request_lime_explanation(
-    admin_client: DynamicClient,
-    current_client_token: str,
-    trustyai_service: TrustyAIService,
-    model_name: str,
-    model_url: str,
-    prediction_id: str,
-    expected_prediction: float,
-) -> dict[str, Any]:
-    """Request one LIME explanation and assert its regression contract.
-
-    Returns:
-        dict[str, Any]: Parsed LIME response.
-    """
-    response = _client(
-        admin_client=admin_client,
-        current_client_token=current_client_token,
-        trustyai_service=trustyai_service,
-    ).request_local_explanation(
-        algorithm="lime",
-        payload=build_local_explanation_payload(
-            model_url=model_url,
-            model_name=model_name,
-            prediction_id=prediction_id,
-            explainer_config=_lime_explainer_config(),
-        ),
-        timeout=LOCAL_EXPLAINER_HTTP_TIMEOUT,
-    )
-
-    assert response.status_code == HTTPStatus.OK, response.text
-    response_body: dict[str, Any] = response.json()
-    assert_common_explanation_response(
-        response_body=response_body,
-        model_name=model_name,
-        prediction_id=prediction_id,
-    )
-    assert_finite_attributions(
-        response_body=response_body,
-        expected_feature_names=LOCAL_EXPLAINER_FEATURE_NAMES,
-    )
-    for field_name in ("score", "local_prediction", "intercept", "prediction_output"):
-        assert_finite_number(value=response_body[field_name])
-    assert_matches_deployed_model(response_body=response_body, expected_prediction=expected_prediction)
-    return response_body
-
-
-def _request_shap_explanation(
-    admin_client: DynamicClient,
-    current_client_token: str,
-    trustyai_service: TrustyAIService,
-    model_name: str,
-    model_url: str,
-    prediction_id: str,
-    expected_prediction: float,
-) -> dict[str, Any]:
-    """Request one SHAP explanation and assert its identity-link regression contract.
-
-    Returns:
-        dict[str, Any]: Parsed SHAP response.
-    """
-    response = _client(
-        admin_client=admin_client,
-        current_client_token=current_client_token,
-        trustyai_service=trustyai_service,
-    ).request_local_explanation(
-        algorithm="shap",
-        payload=build_local_explanation_payload(
-            model_url=model_url,
-            model_name=model_name,
-            prediction_id=prediction_id,
-            explainer_config=_shap_explainer_config(),
-        ),
-        timeout=LOCAL_EXPLAINER_HTTP_TIMEOUT,
-    )
-
-    assert response.status_code == HTTPStatus.OK, response.text
-    response_body: dict[str, Any] = response.json()
-    assert_common_explanation_response(
-        response_body=response_body,
-        model_name=model_name,
-        prediction_id=prediction_id,
-    )
-    assert_finite_attributions(
-        response_body=response_body,
-        expected_feature_names=LOCAL_EXPLAINER_FEATURE_NAMES,
-    )
-    prediction_output = response_body["prediction_output"]
-    shap_base_value = response_body["shap_base_value"]
-    linked_prediction_output = response_body["linked_prediction_output"]
-    for value in (prediction_output, shap_base_value, linked_prediction_output):
-        assert_finite_number(value=value)
-
-    attribution_sum = sum(float(attribution["importance"]) for attribution in response_body["attributions"])
-    assert math.isclose(
-        shap_base_value + attribution_sum,
-        linked_prediction_output,
-        rel_tol=1e-4,
-        abs_tol=1e-3,
-    )
-    assert math.isclose(
-        prediction_output,
-        linked_prediction_output,
-        rel_tol=1e-4,
-        abs_tol=1e-3,
-    )
-    assert_matches_deployed_model(response_body=response_body, expected_prediction=expected_prediction)
-    return response_body
+CREDENTIAL_SECRET: str = "s3cr3t-canary-value"
+CREDENTIAL_BEARING_MODEL_URL: str = f"https://user:{CREDENTIAL_SECRET}@model.example"  # pragma: allowlist secret
 
 
 @pytest.mark.parametrize(
@@ -221,7 +67,7 @@ class TestLocalExplainersPvc:
         explainability_model_prediction: float,
     ) -> None:
         """Given stored target data, when LIME is requested, then finite attributions are returned."""
-        _request_lime_explanation(
+        request_lime_explanation(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,
@@ -242,7 +88,7 @@ class TestLocalExplainersPvc:
         explainability_model_prediction: float,
     ) -> None:
         """Given stored target data, when SHAP is requested, then identity-link additivity holds."""
-        _request_shap_explanation(
+        request_shap_explanation(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,
@@ -261,7 +107,6 @@ class TestLocalExplainersPvc:
         explainability_gaussian_credit_model: InferenceService,
         explainability_model_url: str,
         explainability_prediction_id: str,
-        explainability_model_prediction: float,
         algorithm: str,
     ) -> None:
         """Given stored data and an unknown ID, when explained, then the mapped error is data_missing.
@@ -270,7 +115,7 @@ class TestLocalExplainersPvc:
         mean the prediction ID is unknown, not that the model has no data.
         """
         assert explainability_prediction_id != UNKNOWN_PREDICTION_ID
-        response = _client(
+        response = trustyai_client(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,
@@ -280,7 +125,7 @@ class TestLocalExplainersPvc:
                 model_url=explainability_model_url,
                 model_name=explainability_gaussian_credit_model.name,
                 prediction_id=UNKNOWN_PREDICTION_ID,
-                explainer_config=_lime_explainer_config() if algorithm == "lime" else _shap_explainer_config(),
+                explainer_config=lime_explainer_config() if algorithm == "lime" else shap_explainer_config(),
             ),
             timeout=LOCAL_EXPLAINER_HTTP_TIMEOUT,
         )
@@ -304,9 +149,9 @@ class TestLocalExplainersPvc:
             model_url=CREDENTIAL_BEARING_MODEL_URL,
             model_name=explainability_gaussian_credit_model.name,
             prediction_id=UNKNOWN_PREDICTION_ID,
-            explainer_config=_lime_explainer_config() if algorithm == "lime" else _shap_explainer_config(),
+            explainer_config=lime_explainer_config() if algorithm == "lime" else shap_explainer_config(),
         )
-        response = _client(
+        response = trustyai_client(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,
@@ -317,12 +162,12 @@ class TestLocalExplainersPvc:
         )
 
         assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, response.text
-        assert "secret" not in response.text.lower()
         validation_errors = response.json().get("detail")
         assert isinstance(validation_errors, list), response.text
         for error in validation_errors:
             assert "input" not in error
             assert "ctx" not in error
+        assert_credential_absent(payload=response.json(), credential=CREDENTIAL_SECRET)
 
 
 @pytest.mark.parametrize(
@@ -353,7 +198,7 @@ class TestLocalExplainersDb:
         explainability_model_prediction: float,
     ) -> None:
         """Given database-backed target data, when LIME is requested, then finite attributions are returned."""
-        _request_lime_explanation(
+        request_lime_explanation(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,
@@ -374,7 +219,7 @@ class TestLocalExplainersDb:
         explainability_model_prediction: float,
     ) -> None:
         """Given database-backed target data, when SHAP is requested, then identity-link additivity holds."""
-        _request_shap_explanation(
+        request_shap_explanation(
             admin_client=admin_client,
             current_client_token=current_client_token,
             trustyai_service=explainability_trustyai_service,

@@ -1,7 +1,7 @@
 import json
 import math
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
 from http import HTTPStatus
@@ -18,14 +18,18 @@ from ocp_resources.trustyai_service import TrustyAIService
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.ai_safety.trustyai_service.constants import (
+    EXPLAINABILITY_N_TRAINING_ROWS,
     EXPLAINABILITY_TRAINING_DATA,
+    GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT,
     GAUSSIAN_CREDIT_MODEL_INPUT_NAME,
     GAUSSIAN_CREDIT_MODEL_OUTPUT_NAME,
+    LOCAL_EXPLAINER_TIMEOUT,
 )
 from tests.ai_safety.trustyai_service.trustyai_service_utils import TrustyAIServiceClient
 from utilities.constants import TRUSTYAI_SERVICE_NAME
 from utilities.general import wait_for_pods_by_labels
 from utilities.infra import get_services_by_isvc_label
+from utilities.path_utils import resolve_repo_path
 
 EXPLAINER_ENV_FLAG: str = "TRUSTYAI_ENABLE_EXPLAINER"
 LOCAL_EXPLAINER_ENV_FLAG: str = "TRUSTYAI_ENABLE_EXPLAINER_LOCAL"
@@ -63,10 +67,16 @@ def _service_http_port(service: Any) -> int | None:
     ]
     http_ports = [port for port in tcp_ports if (port.get("name") or "").lower() in HTTP_PORT_NAMES]
     for port in http_ports or tcp_ports:
-        candidates = (port.get("targetPort"), port.get("port")) if headless else (port.get("port"),)
-        for candidate in candidates:
-            if isinstance(candidate, int) and not isinstance(candidate, bool):
-                return candidate
+        if headless:
+            # A named targetPort cannot be translated without the pod spec, and
+            # the Service port is not reachable on a headless Service.
+            target_port = port.get("targetPort")
+            if isinstance(target_port, int) and not isinstance(target_port, bool):
+                return target_port
+            continue
+        service_port = port.get("port")
+        if isinstance(service_port, int) and not isinstance(service_port, bool):
+            return service_port
     return None
 
 
@@ -313,7 +323,7 @@ def upload_training_data_and_get_prediction_id(
     """
     existing_ids = _inference_ids(client=client, model_name=model_name)
 
-    upload_response = client.upload_data(data_path=str(data_path), timeout=300)
+    upload_response = client.upload_data(data_path=str(resolve_repo_path(source=data_path)), timeout=300)
     assert upload_response.status_code == HTTPStatus.OK, (
         f"Data upload failed with status {upload_response.status_code}: {upload_response.text}"
     )
@@ -539,3 +549,178 @@ def assert_matches_deployed_model(
     assert math.isclose(float(reported), expected_prediction, rel_tol=1e-5, abs_tol=1e-6), (
         f"prediction_output {reported} does not match the deployed model prediction {expected_prediction}"
     )
+
+
+LOCAL_EXPLAINER_FEATURE_NAMES: set[str] = {
+    f"{GAUSSIAN_CREDIT_MODEL_INPUT_NAME}-{index}" for index in range(GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT)
+}
+LOCAL_EXPLAINER_HTTP_TIMEOUT: int = LOCAL_EXPLAINER_TIMEOUT + 60
+
+
+def trustyai_client(
+    admin_client: DynamicClient,
+    current_client_token: str,
+    trustyai_service: TrustyAIService,
+) -> TrustyAIServiceClient:
+    """Create an authenticated TrustyAI client for one explanation request."""
+    return TrustyAIServiceClient(
+        token=current_client_token,
+        service=trustyai_service,
+        client=admin_client,
+    )
+
+
+def lime_explainer_config() -> dict[str, Any]:
+    """Return bounded LIME options without confidence bootstrap work."""
+    return {
+        "num_samples": 100,
+        "num_features": GAUSSIAN_CREDIT_MODEL_FEATURE_COUNT,
+        "n_training_rows": EXPLAINABILITY_N_TRAINING_ROWS,
+        "timeout": LOCAL_EXPLAINER_TIMEOUT,
+        "seed": 123,
+    }
+
+
+def shap_explainer_config() -> dict[str, Any]:
+    """Return bounded KernelSHAP options with exact identity-link additivity."""
+    return {
+        "n_samples": 100,
+        "n_training_rows": EXPLAINABILITY_N_TRAINING_ROWS,
+        "timeout": LOCAL_EXPLAINER_TIMEOUT,
+        "seed": 123,
+        "link": "IDENTITY",
+        "regularizer": 0,
+    }
+
+
+def request_lime_explanation(
+    admin_client: DynamicClient,
+    current_client_token: str,
+    trustyai_service: TrustyAIService,
+    model_name: str,
+    model_url: str,
+    prediction_id: str,
+    expected_prediction: float,
+) -> dict[str, Any]:
+    """Request one LIME explanation and assert its regression contract.
+
+    Returns:
+        dict[str, Any]: Parsed LIME response.
+    """
+    response = trustyai_client(
+        admin_client=admin_client,
+        current_client_token=current_client_token,
+        trustyai_service=trustyai_service,
+    ).request_local_explanation(
+        algorithm="lime",
+        payload=build_local_explanation_payload(
+            model_url=model_url,
+            model_name=model_name,
+            prediction_id=prediction_id,
+            explainer_config=lime_explainer_config(),
+        ),
+        timeout=LOCAL_EXPLAINER_HTTP_TIMEOUT,
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.text
+    response_body: dict[str, Any] = response.json()
+    assert_common_explanation_response(
+        response_body=response_body,
+        model_name=model_name,
+        prediction_id=prediction_id,
+    )
+    assert_finite_attributions(
+        response_body=response_body,
+        expected_feature_names=LOCAL_EXPLAINER_FEATURE_NAMES,
+    )
+    for field_name in ("score", "local_prediction", "intercept", "prediction_output"):
+        assert_finite_number(value=response_body[field_name])
+    assert_matches_deployed_model(response_body=response_body, expected_prediction=expected_prediction)
+    return response_body
+
+
+def request_shap_explanation(
+    admin_client: DynamicClient,
+    current_client_token: str,
+    trustyai_service: TrustyAIService,
+    model_name: str,
+    model_url: str,
+    prediction_id: str,
+    expected_prediction: float,
+) -> dict[str, Any]:
+    """Request one SHAP explanation and assert its identity-link regression contract.
+
+    Returns:
+        dict[str, Any]: Parsed SHAP response.
+    """
+    response = trustyai_client(
+        admin_client=admin_client,
+        current_client_token=current_client_token,
+        trustyai_service=trustyai_service,
+    ).request_local_explanation(
+        algorithm="shap",
+        payload=build_local_explanation_payload(
+            model_url=model_url,
+            model_name=model_name,
+            prediction_id=prediction_id,
+            explainer_config=shap_explainer_config(),
+        ),
+        timeout=LOCAL_EXPLAINER_HTTP_TIMEOUT,
+    )
+
+    assert response.status_code == HTTPStatus.OK, response.text
+    response_body: dict[str, Any] = response.json()
+    assert_common_explanation_response(
+        response_body=response_body,
+        model_name=model_name,
+        prediction_id=prediction_id,
+    )
+    assert_finite_attributions(
+        response_body=response_body,
+        expected_feature_names=LOCAL_EXPLAINER_FEATURE_NAMES,
+    )
+    prediction_output = response_body["prediction_output"]
+    shap_base_value = response_body["shap_base_value"]
+    linked_prediction_output = response_body["linked_prediction_output"]
+    for value in (prediction_output, shap_base_value, linked_prediction_output):
+        assert_finite_number(value=value)
+
+    attribution_sum = sum(float(attribution["importance"]) for attribution in response_body["attributions"])
+    assert math.isclose(
+        shap_base_value + attribution_sum,
+        linked_prediction_output,
+        rel_tol=1e-4,
+        abs_tol=1e-3,
+    )
+    assert math.isclose(
+        prediction_output,
+        linked_prediction_output,
+        rel_tol=1e-4,
+        abs_tol=1e-3,
+    )
+    assert_matches_deployed_model(response_body=response_body, expected_prediction=expected_prediction)
+    return response_body
+
+
+def assert_credential_absent(payload: object, credential: str) -> None:
+    r"""Assert a credential does not appear anywhere in a decoded response.
+
+    Scanning the decoded structure resolves JSON escapes such as ``\\u0073``,
+    which a plain substring check on the raw response text would miss.
+
+    Args:
+        payload (object): Parsed response body.
+        credential (str): Secret value that must not be echoed.
+
+    Raises:
+        AssertionError: If the credential appears in any decoded string.
+    """
+    if isinstance(payload, str):
+        assert credential not in payload, f"Response reflects the credential: {payload[:200]}"
+    elif isinstance(payload, Mapping):
+        for key, value in payload.items():
+            assert_credential_absent(payload=key, credential=credential)
+            assert_credential_absent(payload=value, credential=credential)
+    elif isinstance(payload, Sequence) and not isinstance(payload, (bytes, bytearray)):
+        for item in payload:
+            assert_credential_absent(payload=item, credential=credential)
