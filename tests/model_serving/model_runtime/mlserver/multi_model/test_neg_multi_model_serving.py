@@ -757,10 +757,6 @@ class TestStorageExhaustion:
                 model_count = len(repo_index)
                 LOGGER.info("Storage exhaustion model count", count=model_count)
                 assert model_count < 10, f"Expected fewer than 10 models with exhausted storage, got {model_count}"
-
-                staging_failed = getattr(storage_exhaustion_inference_service, "_staging_failed", False)
-                if staging_failed:
-                    assert model_count < 10, f"Staging failed but {model_count} models loaded — expected fewer"
             except (ExecOnPodError, ApiException, RuntimeError):  # fmt: skip
                 LOGGER.info("Repository index unreachable (expected with storage failure)")
 

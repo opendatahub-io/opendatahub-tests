@@ -189,6 +189,7 @@ class TestMultiModelDeployment:
         assert result["body"].get("model_name") == "sklearn-iris-1"
         assert len(result["body"].get("outputs", [])) > 0
 
+    @pytest.mark.slow
     @pytest.mark.dependency(name="TC-E2E-003", depends=["TC-E2E-001"])
     def test_tc_e2e_003(
         self,

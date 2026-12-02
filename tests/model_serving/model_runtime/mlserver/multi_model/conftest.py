@@ -62,6 +62,9 @@ from utilities.serving_runtime import ServingRuntimeFromTemplate
 
 LOGGER = structlog.get_logger(name=__name__)
 
+# Tracks whether S3 staging to the undersized PVC failed (TC-NEG-009).
+_STAGING_FAILED_BY_ISVC: dict[str, bool] = {}
+
 
 # ---------------------------------------------------------------------------
 # S3 / ServiceAccount fixtures
@@ -838,8 +841,9 @@ def storage_exhaustion_inference_service(
             wait=False,
             wait_for_predictor_pods=False,
         ) as isvc:
-            isvc._staging_failed = staging_failed
+            _STAGING_FAILED_BY_ISVC[isvc.name] = staging_failed
             yield isvc
+            _STAGING_FAILED_BY_ISVC.pop(isvc.name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -911,7 +915,13 @@ def multi_model_fleet(
     multi_model_staged_data: str,
     multi_model_service_account: ServiceAccount,
 ) -> Generator[list[InferenceService]]:
-    """Fleet of 5 multi-model ISVCs for scalability comparison (TC-NFR-002)."""
+    """Fleet of 5 multi-model ISVCs for scalability comparison (TC-NFR-002).
+
+    The fleet shares one RWO PVC — this works on single-node clusters or
+    where the PVC is ReadWriteOnce. On multi-node clusters the scheduler
+    may place predictors on different nodes, causing mount failures. Use an
+    RWX storage class or node affinity in that case.
+    """
     storage_uri = f"pvc://{multi_model_pvc.name}/{multi_model_staged_data}"
     with contextlib.ExitStack() as stack:
         fleet: list[InferenceService] = []
