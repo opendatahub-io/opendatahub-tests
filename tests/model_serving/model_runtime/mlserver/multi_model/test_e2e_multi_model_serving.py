@@ -115,7 +115,6 @@ class TestMultiModelDeployment:
 
         # Send V2 inference through the external route (supported client path)
         isvc = multi_model_inference_service
-        isvc.reload()
         external_url = get_exposed_isvc_url(isvc=isvc)
         route_model = MODEL_NAMES[0]
         infer_url = f"{external_url}/v2/models/{route_model}/infer"

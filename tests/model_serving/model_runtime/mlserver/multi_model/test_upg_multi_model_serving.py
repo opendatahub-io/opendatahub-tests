@@ -76,7 +76,6 @@ class TestServingRuntimeUpgrade:
             post-upgrade comparison.
         """
         runtime = multi_model_serving_runtime
-        runtime.reload()
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist"
         LOGGER.info(
             "Pre-upgrade ServingRuntime snapshot captured",
@@ -107,7 +106,6 @@ class TestServingRuntimeUpgrade:
             annotation is preserved, and the ServingRuntime shows a usable status.
         """
         runtime = multi_model_serving_runtime
-        runtime.reload()
 
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist after upgrade"
 
@@ -191,7 +189,6 @@ class TestServingRuntimeUpgrade:
             is environment-specific and not available to the test framework.
         """
         isvc = multi_model_inference_service
-        isvc.reload()
 
         # Check ISVC Ready condition
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
@@ -208,11 +205,9 @@ class TestServingRuntimeUpgrade:
                 ):
                     if sample:
                         pod = sample[0]
-                        pod.reload()
                         pod_conditions = pod.instance.status.get("conditions", [])
                         pod_ready = next((c for c in pod_conditions if c.get("type") == "Ready"), None)
                         # Also check ISVC Ready
-                        isvc.reload()
                         isvc_conds = isvc.instance.get("status", {}).get("conditions", [])
                         isvc_r = next((c for c in isvc_conds if c.get("type") == "Ready"), None)
                         if (
@@ -226,7 +221,6 @@ class TestServingRuntimeUpgrade:
                 pytest.fail("ISVC did not reach Ready within timeout after upgrade")
 
         # Final assertion
-        isvc.reload()
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
         isvc_ready = next((c for c in isvc_conditions if c.get("type") == "Ready"), None)
         assert isvc_ready is not None, "ISVC has no Ready condition after recovery"

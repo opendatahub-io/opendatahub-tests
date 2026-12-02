@@ -50,7 +50,6 @@ def append_env_to_serving_runtime(
         runtime: An already-created ServingRuntime resource.
         env_vars: List of ``{"name": ..., "value": ...}`` dicts to append.
     """
-    runtime.reload()
     containers = runtime.instance.spec.get("containers", [])
     if not containers:
         LOGGER.warning(
@@ -132,8 +131,7 @@ def stage_s3_to_pvc(
     model_namespace: str,
     pvc_name: str,
     model_path: str,
-    aws_access_key_id: str,
-    aws_secret_access_key: str,
+    credentials_secret_name: str,
     bucket_name: str,
     endpoint: str,
     region: str,
@@ -150,8 +148,7 @@ def stage_s3_to_pvc(
         model_path: S3 prefix **and** PVC subdirectory (they are the same
             by convention — ``download_model_data`` uses ``model_path``
             for both the source key-prefix and the ``subPath`` mount).
-        aws_access_key_id: AWS access key.
-        aws_secret_access_key: AWS secret key.
+        credentials_secret_name: Name of the Secret containing AWS creds.
         bucket_name: S3 bucket name.
         endpoint: S3 endpoint URL.
         region: S3 region.
@@ -161,9 +158,8 @@ def stage_s3_to_pvc(
     """
     return download_model_data(
         client=admin_client,
-        aws_access_key_id=aws_access_key_id,
-        aws_secret_access_key=aws_secret_access_key,
         model_namespace=model_namespace,
+        credentials_secret_name=credentials_secret_name,
         model_pvc_name=pvc_name,
         bucket_name=bucket_name,
         aws_endpoint_url=endpoint,

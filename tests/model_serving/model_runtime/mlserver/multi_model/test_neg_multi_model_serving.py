@@ -150,7 +150,6 @@ class TestHealthProbesDegraded:
 
         # Wait for serving container to attempt startup
         time.sleep(15)
-        pod.reload()
         container_statuses = pod.instance.status.get("containerStatuses", [])
         if container_statuses:
             cs = container_statuses[0]
@@ -192,7 +191,6 @@ class TestHealthProbesDegraded:
             probe = get_pod_probe(pod=pod, probe_type=probe_type)
             LOGGER.info("Empty storage probe", probe_type=probe_type, config=probe)
 
-        pod.reload()
         conditions = pod.instance.status.get("conditions", [])
         for condition in conditions:
             LOGGER.info("Empty storage pod condition", type=condition.get("type"), status=condition.get("status"))
@@ -357,7 +355,6 @@ class TestMalformedConfiguration:
             assert result["http_code"] == 200, f"{model_name} inference returned HTTP {result['http_code']}"
 
         # Pod should still be running
-        pod.reload()
         phase = pod.instance.status.get("phase", "")
         assert phase == "Running", f"Pod phase is {phase}, expected Running"
 
@@ -437,7 +434,6 @@ class TestMalformedConfiguration:
             assert result["http_code"] == 200, f"{model_name} inference returned HTTP {result['http_code']}"
 
         # Pod should still be running
-        pod.reload()
         phase = pod.instance.status.get("phase", "")
         assert phase == "Running", f"Pod phase is {phase}, expected Running"
 
@@ -479,7 +475,6 @@ class TestResourceExhaustion:
                 pods = []
             if pods:
                 pod = pods[0]
-                pod.reload()
                 phase = pod.instance.status.get("phase", "Unknown")
                 observed_phases.append(phase)
 
@@ -527,7 +522,6 @@ class TestResourceExhaustion:
             pods = []
         if pods:
             pod = pods[0]
-            pod.reload()
             conditions = pod.instance.status.get("conditions", [])
             for condition in conditions:
                 LOGGER.info(
@@ -625,7 +619,6 @@ class TestMissingArtifacts:
         )
 
         # Pod should still be running
-        pod.reload()
         phase = pod.instance.status.get("phase", "")
         assert phase == "Running", f"Pod phase is {phase}, expected Running"
 
@@ -665,7 +658,6 @@ class TestInvalidCredentials:
 
         if pods:
             pod = pods[0]
-            pod.reload()
             phase = pod.instance.status.get("phase", "Unknown")
             LOGGER.info("Invalid credentials pod phase", phase=phase)
 
@@ -695,7 +687,6 @@ class TestInvalidCredentials:
             LOGGER.info("No pods found for invalid-credentials ISVC (pod creation may have failed)")
 
         # ISVC should not report Ready
-        isvc.reload()
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
         isvc_ready = next((c for c in isvc_conditions if c.get("type") == "Ready"), None)
         if isvc_ready:
@@ -746,7 +737,6 @@ class TestStorageExhaustion:
             LOGGER.info("Storage exhaustion ISVC pod was not created (staging may have failed)")
 
         if pod is not None:
-            pod.reload()
             phase = pod.instance.status.get("phase", "Unknown")
             LOGGER.info("Storage exhaustion pod phase", phase=phase)
 
@@ -775,7 +765,6 @@ class TestStorageExhaustion:
                 LOGGER.info("Repository index unreachable (expected with storage failure)")
 
         # ISVC should not report Ready
-        isvc.reload()
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
         isvc_ready = next((c for c in isvc_conditions if c.get("type") == "Ready"), None)
         if isvc_ready:
