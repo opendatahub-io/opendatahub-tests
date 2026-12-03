@@ -50,7 +50,7 @@ def append_env_to_serving_runtime(
         runtime: An already-created ServingRuntime resource.
         env_vars: List of ``{"name": ..., "value": ...}`` dicts to append.
     """
-    containers = runtime.instance.spec.get("containers", [])
+    containers = runtime.instance.to_dict().get("spec", {}).get("containers", [])
     if not containers:
         LOGGER.warning(
             "ServingRuntime has no containers; env patch skipped",
