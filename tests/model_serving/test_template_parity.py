@@ -11,6 +11,7 @@ Backs RHAI-60150. Follow-up from the PR #1026 review.
 
 from __future__ import annotations
 
+import pytest
 import requests
 import structlog
 import yaml
@@ -53,9 +54,12 @@ def _extract_container_spec(template: dict, *, is_openshift_template: bool) -> d
     return containers[0]
 
 
-def _normalize_env(env_list: list) -> list[tuple[str, str]]:
-    """Normalize an env var list to a sorted list of (name, value) tuples."""
-    return sorted((item["name"], str(item.get("value", ""))) for item in env_list)
+def _normalize_env(env_list: list) -> list[tuple[str, str, object]]:
+    """Normalize an env var list to sorted (name, value, valueFrom) tuples.
+
+    Keeps valueFrom so different secret/configMap sources are not hidden.
+    """
+    return sorted((item["name"], str(item.get("value", "")), item.get("valueFrom")) for item in env_list)
 
 
 def _extract_probe(container: dict, probe_name: str) -> dict:
@@ -63,82 +67,85 @@ def _extract_probe(container: dict, probe_name: str) -> dict:
     probe = container.get(probe_name)
     if probe is None:
         return {}
-    normalized: dict = {}
-    if "httpGet" in probe:
-        normalized["httpGet_path"] = probe["httpGet"].get("path")
-        normalized["httpGet_port"] = probe["httpGet"].get("port")
-    if "exec" in probe:
-        normalized["exec_command"] = probe["exec"].get("command")
-    for key in ("initialDelaySeconds", "periodSeconds", "failureThreshold", "timeoutSeconds"):
-        if key in probe:
-            normalized[key] = probe[key]
-    return normalized
+    # Compare the full probe mapping — no whitelist so successThreshold etc. cannot be silently dropped.
+    return dict(probe)
 
 
+@pytest.mark.tier1
+@pytest.mark.skip_on_disconnected
 class TestTemplateParity:
     """CSR/template parity validation for MLServer ServingRuntime pairs."""
 
-    def test_env_list_parity(self) -> None:
+    @pytest.mark.parametrize("csr_file,template_file", TEMPLATE_PAIRS, ids=["mlserver", "mlserver-cuda"])
+    def test_env_list_parity(self, csr_file: str, template_file: str) -> None:
         """Given the CSR and template variants, when env lists are compared,
         then they must be identical within each pair."""
-        for csr_file, template_file in TEMPLATE_PAIRS:
-            csr_yaml = _fetch_template(csr_file)
-            template_yaml = _fetch_template(template_file)
-            csr_container = _extract_container_spec(csr_yaml, is_openshift_template=False)
-            template_container = _extract_container_spec(template_yaml, is_openshift_template=True)
-            csr_env = _normalize_env(csr_container.get("env", []))
-            template_env = _normalize_env(template_container.get("env", []))
-            assert csr_env == template_env, (
-                f"Env list mismatch between {csr_file} and {template_file}:\n"
-                f"  CSR only: {set(csr_env) - set(template_env)}\n"
-                f"  Template only: {set(template_env) - set(csr_env)}"
-            )
-            LOGGER.info("parity-check.passed", pair=f"{csr_file} ↔ {template_file}", check="env_list")
+        csr_yaml = _fetch_template(filename=csr_file)
+        template_yaml = _fetch_template(filename=template_file)
+        csr_container = _extract_container_spec(template=csr_yaml, is_openshift_template=False)
+        template_container = _extract_container_spec(template=template_yaml, is_openshift_template=True)
+        # Assert probes exist in both variants before comparing — missing → {} would otherwise hide a shared deletion.
+        assert "env" in csr_container, f"{csr_file} missing env"
+        assert "env" in template_container, f"{template_file} missing env"
+        csr_env = _normalize_env(env_list=csr_container.get("env", []))
+        template_env = _normalize_env(env_list=template_container.get("env", []))
+        assert csr_env == template_env, (
+            f"Env list mismatch between {csr_file} and {template_file}:\n"
+            f"  CSR only: {set(csr_env) - set(template_env)}\n"
+            f"  Template only: {set(template_env) - set(csr_env)}"
+        )
+        LOGGER.info("parity-check.passed", pair=f"{csr_file} \u2194 {template_file}", check="env_list")
 
-    def test_startup_probe_parity(self) -> None:
+    @pytest.mark.parametrize("csr_file,template_file", TEMPLATE_PAIRS, ids=["mlserver", "mlserver-cuda"])
+    def test_startup_probe_parity(self, csr_file: str, template_file: str) -> None:
         """Given the CSR and template variants, when startup probes are compared,
         then their configurations must be identical within each pair."""
-        for csr_file, template_file in TEMPLATE_PAIRS:
-            csr_yaml = _fetch_template(csr_file)
-            template_yaml = _fetch_template(template_file)
-            csr_container = _extract_container_spec(csr_yaml, is_openshift_template=False)
-            template_container = _extract_container_spec(template_yaml, is_openshift_template=True)
-            csr_probe = _extract_probe(csr_container, "startupProbe")
-            template_probe = _extract_probe(template_container, "startupProbe")
-            assert csr_probe == template_probe, (
-                f"Startup probe mismatch between {csr_file} and {template_file}:\n"
-                f"  CSR: {csr_probe}\n  Template: {template_probe}"
-            )
-            LOGGER.info("parity-check.passed", pair=f"{csr_file} ↔ {template_file}", check="startup_probe")
+        csr_yaml = _fetch_template(filename=csr_file)
+        template_yaml = _fetch_template(filename=template_file)
+        csr_container = _extract_container_spec(template=csr_yaml, is_openshift_template=False)
+        template_container = _extract_container_spec(template=template_yaml, is_openshift_template=True)
+        assert "startupProbe" in csr_container, f"{csr_file} missing startupProbe"
+        assert "startupProbe" in template_container, f"{template_file} missing startupProbe"
+        csr_probe = _extract_probe(container=csr_container, probe_name="startupProbe")
+        template_probe = _extract_probe(container=template_container, probe_name="startupProbe")
+        assert csr_probe == template_probe, (
+            f"Startup probe mismatch between {csr_file} and {template_file}:\n"
+            f"  CSR: {csr_probe}\n  Template: {template_probe}"
+        )
+        LOGGER.info("parity-check.passed", pair=f"{csr_file} \u2194 {template_file}", check="startup_probe")
 
-    def test_readiness_probe_parity(self) -> None:
+    @pytest.mark.parametrize("csr_file,template_file", TEMPLATE_PAIRS, ids=["mlserver", "mlserver-cuda"])
+    def test_readiness_probe_parity(self, csr_file: str, template_file: str) -> None:
         """Given the CSR and template variants, when readiness probes are compared,
         then their configurations must be identical within each pair."""
-        for csr_file, template_file in TEMPLATE_PAIRS:
-            csr_yaml = _fetch_template(csr_file)
-            template_yaml = _fetch_template(template_file)
-            csr_container = _extract_container_spec(csr_yaml, is_openshift_template=False)
-            template_container = _extract_container_spec(template_yaml, is_openshift_template=True)
-            csr_probe = _extract_probe(csr_container, "readinessProbe")
-            template_probe = _extract_probe(template_container, "readinessProbe")
-            assert csr_probe == template_probe, (
-                f"Readiness probe mismatch between {csr_file} and {template_file}:\n"
-                f"  CSR: {csr_probe}\n  Template: {template_probe}"
-            )
-            LOGGER.info("parity-check.passed", pair=f"{csr_file} ↔ {template_file}", check="readiness_probe")
+        csr_yaml = _fetch_template(filename=csr_file)
+        template_yaml = _fetch_template(filename=template_file)
+        csr_container = _extract_container_spec(template=csr_yaml, is_openshift_template=False)
+        template_container = _extract_container_spec(template=template_yaml, is_openshift_template=True)
+        assert "readinessProbe" in csr_container, f"{csr_file} missing readinessProbe"
+        assert "readinessProbe" in template_container, f"{template_file} missing readinessProbe"
+        csr_probe = _extract_probe(container=csr_container, probe_name="readinessProbe")
+        template_probe = _extract_probe(container=template_container, probe_name="readinessProbe")
+        assert csr_probe == template_probe, (
+            f"Readiness probe mismatch between {csr_file} and {template_file}:\n"
+            f"  CSR: {csr_probe}\n  Template: {template_probe}"
+        )
+        LOGGER.info("parity-check.passed", pair=f"{csr_file} \u2194 {template_file}", check="readiness_probe")
 
-    def test_liveness_probe_parity(self) -> None:
+    @pytest.mark.parametrize("csr_file,template_file", TEMPLATE_PAIRS, ids=["mlserver", "mlserver-cuda"])
+    def test_liveness_probe_parity(self, csr_file: str, template_file: str) -> None:
         """Given the CSR and template variants, when liveness probes are compared,
         then their configurations must be identical within each pair."""
-        for csr_file, template_file in TEMPLATE_PAIRS:
-            csr_yaml = _fetch_template(csr_file)
-            template_yaml = _fetch_template(template_file)
-            csr_container = _extract_container_spec(csr_yaml, is_openshift_template=False)
-            template_container = _extract_container_spec(template_yaml, is_openshift_template=True)
-            csr_probe = _extract_probe(csr_container, "livenessProbe")
-            template_probe = _extract_probe(template_container, "livenessProbe")
-            assert csr_probe == template_probe, (
-                f"Liveness probe mismatch between {csr_file} and {template_file}:\n"
-                f"  CSR: {csr_probe}\n  Template: {template_probe}"
-            )
-            LOGGER.info("parity-check.passed", pair=f"{csr_file} ↔ {template_file}", check="liveness_probe")
+        csr_yaml = _fetch_template(filename=csr_file)
+        template_yaml = _fetch_template(filename=template_file)
+        csr_container = _extract_container_spec(template=csr_yaml, is_openshift_template=False)
+        template_container = _extract_container_spec(template=template_yaml, is_openshift_template=True)
+        assert "livenessProbe" in csr_container, f"{csr_file} missing livenessProbe"
+        assert "livenessProbe" in template_container, f"{template_file} missing livenessProbe"
+        csr_probe = _extract_probe(container=csr_container, probe_name="livenessProbe")
+        template_probe = _extract_probe(container=template_container, probe_name="livenessProbe")
+        assert csr_probe == template_probe, (
+            f"Liveness probe mismatch between {csr_file} and {template_file}:\n"
+            f"  CSR: {csr_probe}\n  Template: {template_probe}"
+        )
+        LOGGER.info("parity-check.passed", pair=f"{csr_file} \u2194 {template_file}", check="liveness_probe")

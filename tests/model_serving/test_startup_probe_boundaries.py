@@ -28,6 +28,18 @@ TEMPLATE_FILE = "mlserver-template.yaml"
 REQUEST_TIMEOUT = 30
 
 
+# Reviewed snapshot of the startup probe shell body — update deliberately when the template changes.
+# This guards against unreviewed shell from the mutable incubating branch (CWE-829).
+EXPECTED_PROBE_BODY = (
+    'case "$CHECK_REPOSITORY_POPULATED" in\n'
+    "  [Tt][Rr][Uu][Ee]|1)\n"
+    '    [ -n "$(ls -A "$MLSERVER_MODELS_DIR" 2>/dev/null)" ]\n'
+    "    ;;\n"
+    "  *) exit 0 ;;\n"
+    "esac\n"
+)
+
+
 def _extract_startup_probe_command() -> str:
     """Extract the startup probe shell command from the MLServer template."""
     url = f"{ODHMC_RAW_BASE}/{TEMPLATE_FILE}"
@@ -42,7 +54,9 @@ def _extract_startup_probe_command() -> str:
     startup_probe = containers[0].get("startupProbe", {})
     exec_config = startup_probe.get("exec", {})
     command = exec_config.get("command", [])
-    assert len(command) >= 3, f"Unexpected command array: {command}"
+    assert command == ["/bin/sh", "-c", EXPECTED_PROBE_BODY], (
+        f"Startup probe invocation drift: {command}. Update EXPECTED_PROBE_BODY deliberately."
+    )
     return command[2]
 
 
@@ -82,19 +96,21 @@ def temp_dir() -> Generator[Path]:
     shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.mark.tier1
+@pytest.mark.skip_on_disconnected
 class TestStartupProbeBoundaries:
     """Boundary-case validation for the startup-probe shell switch."""
 
-    def test_unset_check_populated_skips_check(self, probe_command: str) -> None:
+    def test_unset_check_populated_skips_check(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED is unset, when the probe runs,
         then it must exit 0 (check skipped, dynamic-profile default)."""
-        exit_code = _run_probe(probe_command, check_populated=None, models_dir="/tmp")
+        exit_code = _run_probe(probe_command, check_populated=None, models_dir=str(temp_dir))
         assert exit_code == 0, f"Unset should skip: exit {exit_code}"
 
-    def test_false_skips_check(self, probe_command: str) -> None:
+    def test_false_skips_check(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=false, when the probe runs,
         then it must exit 0 (check skipped explicitly)."""
-        exit_code = _run_probe(probe_command, check_populated="false", models_dir="/tmp")
+        exit_code = _run_probe(probe_command, check_populated="false", models_dir=str(temp_dir))
         assert exit_code == 0, f"false should skip: exit {exit_code}"
 
     def test_true_with_populated_dir_passes(self, probe_command: str, temp_dir: Path) -> None:
@@ -132,9 +148,7 @@ class TestStartupProbeBoundaries:
             check=False,
             cwd=str(temp_dir),
         )
-        assert result.returncode != 0 or not (temp_dir / "placeholder").exists(), (
-            f"Unset dir + non-empty CWD should not pass: exit {result.returncode}"
-        )
+        assert result.returncode != 0, f"Unset dir + non-empty CWD should not pass: exit {result.returncode}"
 
     def test_hidden_only_contents_count_as_populated(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=true and a models dir containing
