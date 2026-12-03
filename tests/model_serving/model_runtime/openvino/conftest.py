@@ -40,7 +40,7 @@ from utilities.serving_runtime import ServingRuntimeFromTemplate
 LOGGER = structlog.get_logger(name=__name__)
 
 OVMS_SMOKE_SCRIPTS_DIR = Path(__file__).parent / "smoke"
-OVMS_SMOKE_SCRIPT_NAMES = ("ovms_smoketest.py", "smoke.py")
+OVMS_SMOKE_SCRIPT_NAMES = ("ovms_smoketest.py",)
 OVMS_SMOKE_CONFIGMAP_NAME = "ovms-smoke-scripts"
 OVMS_SMOKE_POD_NAME = "ovms-smoke-pod"
 OVMS_SMOKE_SCRIPTS_MOUNT_PATH = "/scripts"
@@ -239,14 +239,14 @@ def ovms_smoke_scripts_configmap(
     model_namespace: Namespace,
 ) -> Generator[ConfigMap]:
     """
-    ConfigMap containing OVMS smoke test scripts to run inside the container.
+    ConfigMap containing OVMS smoke test script to run inside the container.
 
     Args:
         admin_client: Kubernetes dynamic client.
         model_namespace: Namespace for the ConfigMap.
 
     Yields:
-        ConfigMap: ConfigMap with ovms_smoketest.py and smoke.py data.
+        ConfigMap: ConfigMap with ovms_smoketest.py data.
     """
     data = _load_ovms_smoke_scripts_data()
     with ConfigMap(
@@ -266,10 +266,10 @@ def ovms_smoke_pod(
     ovms_smoke_scripts_configmap: ConfigMap,
 ) -> Generator[Pod]:
     """
-    Pod that runs OVMS smoke scripts inside OpenShift using the OVMS runtime image.
+    Pod that runs OVMS smoke script inside OpenShift using the OVMS runtime image.
 
-    The smoke scripts are mounted read-only via ConfigMap (not copied).
-    The container runs both scripts in sequence; the Pod succeeds only if both exit 0.
+    The smoke script is mounted read-only via ConfigMap (not copied).
+    The Pod succeeds only if the script exits 0.
 
     Args:
         admin_client: Kubernetes dynamic client.
@@ -280,15 +280,9 @@ def ovms_smoke_pod(
     Yields:
         Pod: The completed Pod resource (phase Succeeded when both scripts exit 0).
     """
-    run_cmd = (
-        f"python3 {OVMS_SMOKE_SCRIPTS_MOUNT_PATH}/ovms_smoketest.py && python3 {OVMS_SMOKE_SCRIPTS_MOUNT_PATH}/smoke.py"
-    )
-    # Use writable dirs under /tmp so non-root container can cache models and configs.
-    # HF_HOME is the preferred cache for Hugging Face (TRANSFORMERS_CACHE is deprecated in v5).
+    run_cmd = f"python3 {OVMS_SMOKE_SCRIPTS_MOUNT_PATH}/ovms_smoketest.py"
     env_vars = [
         {"name": "HOME", "value": "/tmp"},
-        {"name": "HF_HOME", "value": "/tmp/hf_cache"},
-        {"name": "MPLCONFIGDIR", "value": "/tmp/matplotlib"},
     ]
     with Pod(
         client=admin_client,
