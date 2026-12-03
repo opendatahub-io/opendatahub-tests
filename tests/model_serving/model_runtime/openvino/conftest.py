@@ -46,7 +46,6 @@ OVMS_SMOKE_POD_NAME = "ovms-smoke-pod"
 OVMS_SMOKE_SCRIPTS_MOUNT_PATH = "/scripts"
 
 
-
 @pytest.fixture(scope="class")
 def openvino_serving_runtime(
     request: pytest.FixtureRequest,
