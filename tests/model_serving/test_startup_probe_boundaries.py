@@ -21,7 +21,7 @@ import requests
 import structlog
 import yaml
 
-LOGGER = structlog.get_logger(__name__)
+LOGGER = structlog.get_logger(name=__name__)
 
 ODHMC_RAW_BASE = "https://raw.githubusercontent.com/opendatahub-io/odh-model-controller/incubating/config/runtimes"
 TEMPLATE_FILE = "mlserver-template.yaml"
@@ -93,7 +93,7 @@ def temp_dir() -> Generator[Path]:
     """Provide a temporary directory that is cleaned up after each test."""
     d = Path(tempfile.mkdtemp(prefix="probe-test-"))
     yield d
-    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(path=d, ignore_errors=True)
 
 
 @pytest.mark.tier1
@@ -104,40 +104,40 @@ class TestStartupProbeBoundaries:
     def test_unset_check_populated_skips_check(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED is unset, when the probe runs,
         then it must exit 0 (check skipped, dynamic-profile default)."""
-        exit_code = _run_probe(probe_command, check_populated=None, models_dir=str(temp_dir))
+        exit_code = _run_probe(command=probe_command, check_populated=None, models_dir=str(temp_dir))
         assert exit_code == 0, f"Unset should skip: exit {exit_code}"
 
     def test_false_skips_check(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=false, when the probe runs,
         then it must exit 0 (check skipped explicitly)."""
-        exit_code = _run_probe(probe_command, check_populated="false", models_dir=str(temp_dir))
+        exit_code = _run_probe(command=probe_command, check_populated="false", models_dir=str(temp_dir))
         assert exit_code == 0, f"false should skip: exit {exit_code}"
 
     def test_true_with_populated_dir_passes(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=true and a non-empty models dir,
         when the probe runs, then it must exit 0."""
-        (temp_dir / "model-settings.json").write_text("{}")
-        exit_code = _run_probe(probe_command, check_populated="true", models_dir=str(temp_dir))
+        (temp_dir / "model-settings.json").write_text(data="{}")
+        exit_code = _run_probe(command=probe_command, check_populated="true", models_dir=str(temp_dir))
         assert exit_code == 0, f"true + populated should pass: exit {exit_code}"
 
     def test_true_with_empty_dir_fails(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=true and an empty models dir,
         when the probe runs, then it must exit non-zero."""
-        exit_code = _run_probe(probe_command, check_populated="true", models_dir=str(temp_dir))
+        exit_code = _run_probe(command=probe_command, check_populated="true", models_dir=str(temp_dir))
         assert exit_code != 0, f"true + empty should fail: exit {exit_code}"
 
     def test_true_with_missing_dir_fails(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=true and a nonexistent models dir,
         when the probe runs, then it must exit non-zero."""
         missing_dir = temp_dir / "does-not-exist"
-        exit_code = _run_probe(probe_command, check_populated="true", models_dir=str(missing_dir))
+        exit_code = _run_probe(command=probe_command, check_populated="true", models_dir=str(missing_dir))
         assert exit_code != 0, f"true + missing should fail: exit {exit_code}"
 
     def test_unset_models_dir_does_not_succeed_against_cwd(self, probe_command: str, temp_dir: Path) -> None:
         """Given CHECK_REPOSITORY_POPULATED=true and MLSERVER_MODELS_DIR unset,
         when the probe runs from a non-empty CWD, then `ls -A ""` must not
         succeed against the working directory."""
-        (temp_dir / "placeholder").write_text("x")
+        (temp_dir / "placeholder").write_text(data="x")
         env = {k: v for k, v in os.environ.items() if k not in ("CHECK_REPOSITORY_POPULATED", "MLSERVER_MODELS_DIR")}
         env["CHECK_REPOSITORY_POPULATED"] = "true"
         result = subprocess.run(
@@ -154,20 +154,20 @@ class TestStartupProbeBoundaries:
         """Given CHECK_REPOSITORY_POPULATED=true and a models dir containing
         only hidden files, when the probe runs, then `ls -A` includes
         hidden files so the dir counts as populated (exit 0). Pins current behavior."""
-        (temp_dir / ".keep").write_text("")
-        exit_code = _run_probe(probe_command, check_populated="true", models_dir=str(temp_dir))
+        (temp_dir / ".keep").write_text(data="")
+        exit_code = _run_probe(command=probe_command, check_populated="true", models_dir=str(temp_dir))
         assert exit_code == 0, f"Hidden-only should count as populated: exit {exit_code}"
 
     @pytest.mark.parametrize("value", ["true", "True", "TRUE", "1"])
     def test_case_insensitive_true_variants_enforce_check(self, probe_command: str, temp_dir: Path, value: str) -> None:
         """Given CHECK_REPOSITORY_POPULATED in any case variant of true or 1,
         when the probe runs against an empty dir, then the check is enforced."""
-        exit_code = _run_probe(probe_command, check_populated=value, models_dir=str(temp_dir))
+        exit_code = _run_probe(command=probe_command, check_populated=value, models_dir=str(temp_dir))
         assert exit_code != 0, f"{value!r} should enforce on empty dir: exit {exit_code}"
 
     @pytest.mark.parametrize("value", ["yes", "on", "enabled", "random-text"])
     def test_non_boolean_values_skip_check(self, probe_command: str, value: str) -> None:
         """Given CHECK_REPOSITORY_POPULATED set to a non-boolean value,
         when the probe runs, then the check is skipped (exit 0)."""
-        exit_code = _run_probe(probe_command, check_populated=value, models_dir="/definitely/not/here")
+        exit_code = _run_probe(command=probe_command, check_populated=value, models_dir="/definitely/not/here")
         assert exit_code == 0, f"{value!r} should skip: exit {exit_code}"
