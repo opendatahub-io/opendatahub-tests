@@ -50,7 +50,11 @@ inputs = (
     torch.randn(6, dtype=torch.float32),  # noqa: FCN001
 )
 expected = workload(*inputs)
-compiled = torch.compile(model=workload, backend="openvino", options={"device": "CPU"})
+compiled = torch.compile(
+    model=workload,
+    backend="openvino",
+    options={"device": "CPU", "inference_precision": "f32"},
+)
 actual = compiled(*inputs)
 torch.testing.assert_close(actual=actual, expected=expected)
 
