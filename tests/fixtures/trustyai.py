@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Generator
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -17,6 +18,33 @@ from utilities.constants import TRUSTYAI_SERVICE_NAME
 from utilities.infra import create_inference_token, create_ns, get_data_science_cluster
 
 EVALHUB_TENANT_LABEL_KEY = "evalhub.trustyai.opendatahub.io/tenant"
+TRUSTYAI_OPERATOR_RESTART_ANNOTATION = "trustyai.opendatahub.io/restartedAt"
+
+
+def restart_trustyai_operator(trustyai_operator_deployment: Deployment) -> None:
+    """Force a rolling restart without scaling the Deployment to zero.
+
+    Scaling to 0 races with the platform TrustyAI reconciler: MergeDeployments
+    preserves live replicas when opendatahub.io/managed is unset, so a
+    force-owned SSA apply can permanently lock Managed TrustyAI at replicas:0.
+    """
+    restarted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    template_meta = trustyai_operator_deployment.instance.spec.template.metadata
+    annotations = dict(getattr(template_meta, "annotations", None) or {})
+    annotations[TRUSTYAI_OPERATOR_RESTART_ANNOTATION] = restarted_at
+    ResourceEditor(
+        patches={
+            trustyai_operator_deployment: {
+                "spec": {
+                    "template": {
+                        "metadata": {
+                            "annotations": annotations,
+                        }
+                    }
+                }
+            }
+        }
+    ).update()
 
 # Mirrors the user RBAC template from resources/evalhub-user-rbac-template.yaml.
 # evaluations/collections/providers are virtual SAR resources — not real CRDs.
@@ -68,9 +96,12 @@ def patched_dsc_lmeval_allow_all(
             }
         }
     ):
-        num_replicas: int = trustyai_operator_deployment.instance.spec.replicas
-        trustyai_operator_deployment.scale_replicas(replica_count=0)
-        trustyai_operator_deployment.scale_replicas(replica_count=num_replicas)
+        # Restart via pod-template annotation so the operator reloads DSC
+        # flags. Do not scale to 0: platform MergeDeployments preserves live
+        # replicas when opendatahub.io/managed is unset, and a race with the
+        # TrustyAI reconciler can force-own replicas:0 leaving Managed TrustyAI
+        # permanently NotReady.
+        restart_trustyai_operator(trustyai_operator_deployment)
         trustyai_operator_deployment.wait_for_replicas()
         yield dsc
 
