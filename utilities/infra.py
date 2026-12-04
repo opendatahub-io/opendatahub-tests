@@ -8,6 +8,7 @@ import tarfile
 import zipfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -206,6 +207,82 @@ def wait_for_replicas_in_deployment(deployment: Deployment, replicas: int, timeo
             f"Replicas are not updated in spec.replicas for deployment {deployment.name}.Current replicas: {_replicas}"
         )
         raise
+
+
+def wait_for_deployment_rollout(deployment: Deployment, timeout: int = Timeout.TIMEOUT_5MIN) -> None:
+    """Wait until a Deployment rolling update has fully converged.
+
+    Unlike ``wait_for_replicas``, this waits for the controller to observe the
+    latest generation and for updated pods to replace previous ones. Ready
+    counts alone can still match the old ReplicaSet during an in-place rollout.
+
+    Args:
+        deployment: Deployment that was patched or annotated to trigger a rollout.
+        timeout: Maximum wait time in seconds.
+
+    Raises:
+        RuntimeError: If the rollout does not finish within ``timeout``.
+    """
+    last_status: Any = None
+    try:
+        for instance in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: deployment.instance,
+            exceptions_dict={NotFoundError: []},
+        ):
+            status = instance.status
+            last_status = status
+            if status is None:
+                continue
+            desired = instance.spec.replicas if instance.spec.replicas is not None else 1
+            generation = instance.metadata.generation or 0
+            observed = getattr(status, "observedGeneration", None) or 0
+            updated = getattr(status, "updatedReplicas", None) or 0
+            total = getattr(status, "replicas", None) or 0
+            unavailable = getattr(status, "unavailableReplicas", None) or 0
+            if observed >= generation and updated >= desired and total <= updated and unavailable == 0:
+                return
+    except TimeoutExpiredError as err:
+        raise RuntimeError(
+            f"Deployment {deployment.name} rollout did not finish within {timeout}s. Last status: {last_status}"
+        ) from err
+
+
+TRUSTYAI_OPERATOR_RESTART_ANNOTATION = "trustyai.opendatahub.io/restartedAt"
+
+
+def restart_trustyai_operator(trustyai_operator_deployment: Deployment, timeout: int = Timeout.TIMEOUT_5MIN) -> None:
+    """Force a TrustyAI operator rolling restart without scaling to zero.
+
+    Patches a pod-template annotation to bump the Deployment generation, then
+    waits for rollout completion. Scaling to 0 races with the platform TrustyAI
+    reconciler: MergeDeployments preserves live replicas when
+    ``opendatahub.io/managed`` is unset, so a force-owned SSA apply can
+    permanently lock Managed TrustyAI at ``replicas:0``.
+
+    Args:
+        trustyai_operator_deployment: TrustyAI operator controller Deployment.
+        timeout: Maximum wait time for the rollout to complete.
+    """
+    restarted_at = datetime.now(tz=UTC).strftime(format="%Y-%m-%dT%H:%M:%SZ")
+    template_meta = trustyai_operator_deployment.instance.spec.template.metadata
+    annotations = dict(getattr(template_meta, "annotations", None) or {})
+    annotations[TRUSTYAI_OPERATOR_RESTART_ANNOTATION] = restarted_at
+    ResourceEditor(
+        patches={
+            trustyai_operator_deployment: {
+                "spec": {
+                    "template": {
+                        "metadata": {
+                            "annotations": annotations,
+                        }
+                    }
+                }
+            }
+        }
+    ).update()
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=timeout)
 
 
 def wait_for_inference_deployment_replicas(
