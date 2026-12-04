@@ -43,9 +43,13 @@ defaults:
                         - opendatahub-io
         agents:
             - name: code
-              enabled: false
+              enabled: true
+              runtime: claude
+              model: opus
             - name: fix
-              enabled: false
+              enabled: true
+              runtime: claude
+              model: opus
             - name: prioritize
               enabled: false
             - name: review
@@ -62,7 +66,8 @@ defaults:
             - name: retro
               enabled: false
             - name: triage
-              enabled: false
+              enabled: true
+              model: sonnet
         inference:
             project: it-gcp-adlc-user-rhai
     signoff: true
