@@ -98,7 +98,7 @@ from tests.ai_safety.image_constants import AiSafetyImages
 from utilities.certificates_utils import create_ca_bundle_file
 from utilities.constants import Labels, LLMdInferenceSimConfig, Protocols
 from utilities.general import collect_pod_information
-from utilities.infra import create_inference_token, create_ns
+from utilities.infra import create_inference_token, create_ns, wait_for_deployment_rollout
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -2404,10 +2404,10 @@ def operator_with_otel_tracing(
             }
         }
     ):
-        trustyai_operator_deployment.wait_for_replicas(timeout=300)
+        wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300)
         yield trustyai_operator_deployment
 
-    trustyai_operator_deployment.wait_for_replicas(timeout=300)
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300)
 
 
 @pytest.fixture(scope="class")
