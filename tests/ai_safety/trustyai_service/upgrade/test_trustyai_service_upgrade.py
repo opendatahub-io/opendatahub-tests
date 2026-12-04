@@ -1,7 +1,11 @@
 import pytest
 from timeout_sampler import retry
 
-from tests.ai_safety.trustyai_service.constants import DRIFT_BASE_DATA_PATH, TRUSTYAI_DB_MIGRATION_PATCH
+from tests.ai_safety.trustyai_service.constants import (
+    DRIFT_BASE_DATA_PATH,
+    PVC_UPGRADE_NAMESPACE,
+    TRUSTYAI_DB_MIGRATION_PATCH,
+)
 from tests.ai_safety.trustyai_service.service.utils import (
     patch_trustyai_service_cr,
     wait_for_trustyai_db_migration_complete_log,
@@ -22,7 +26,7 @@ from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
     "model_namespace, minio_pod, minio_data_connection, trustyai_service",
     [
         pytest.param(
-            {"name": "test-trustyaiservice-upgrade"},
+            {"name": PVC_UPGRADE_NAMESPACE},
             MinIo.PodConfig.MODEL_MESH_MINIO_CONFIG,
             {"bucket": MinIo.Buckets.MODELMESH_EXAMPLE_MODELS},
             {"storage": "pvc"},
@@ -96,7 +100,7 @@ class TestPreUpgradeTrustyAIService:
     "model_namespace, minio_pod, minio_data_connection",
     [
         pytest.param(
-            {"name": "test-trustyaiservice-upgrade"},
+            {"name": PVC_UPGRADE_NAMESPACE},
             MinIo.PodConfig.MODEL_MESH_MINIO_CONFIG,
             {"bucket": MinIo.Buckets.MODELMESH_EXAMPLE_MODELS},
         )

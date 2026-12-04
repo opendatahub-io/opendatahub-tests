@@ -31,6 +31,7 @@ from tests.ai_safety.trustyai_service.constants import (
     KSERVE_MLSERVER_ANNOTATIONS,
     KSERVE_MLSERVER_CONTAINERS,
     KSERVE_MLSERVER_SUPPORTED_MODEL_FORMATS,
+    PVC_UPGRADE_NAMESPACE,
     TAI_DATA_CONFIG,
     TAI_DB_STORAGE_CONFIG,
     TAI_METRICS_CONFIG,
@@ -64,7 +65,6 @@ DB_NAME: str = "trustyai_db"
 DB_USERNAME: str = "trustyai_user"
 DB_PASSWORD: str = "trustyai_password"
 DB_UPGRADE_NAMESPACE_SUFFIX: str = "-db-upgrade"
-PVC_UPGRADE_NAMESPACE: str = "test-trustyaiservice-upgrade"
 
 
 def _is_db_upgrade_namespace(namespace_name: str) -> bool:
