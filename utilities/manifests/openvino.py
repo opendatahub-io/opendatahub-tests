@@ -47,8 +47,11 @@ OPENVINO_INFERENCE_CONFIG = {
             "use_regex": True
         },
         "age-gender-recognition": {
-            "query_input": "@utilities/manifests/openvino/age-gender-recognition-retail-0001.jpg",
-            "query_output": r'{"outputs":{(?=.*"age_conv3":\[\[\[\[0.\d+\]\]\]\])(?=.*"prob":\[\[\[\[0.\d+\]\],\[\[0.\d+\]\]\]\].*)',
+            "query_input": "@utilities/manifests/openvino/age-gender-input.json",
+            "query_output": r'{"model_name":".*","model_version":".*","outputs":\['
+            r'(?=.*"name":"age_conv3","shape":\[1,1,1,1\],"datatype":"FP32","data":\[0\.\d+\])'
+            r'(?=.*"name":"prob","shape":\[1,2,1,1\],"datatype":"FP32","data":\[0\.\d+,0\.\d+\])'
+            r'.*\]\}',
             "use_regex": True
         },
 
@@ -73,7 +76,7 @@ OPENVINO_INFERENCE_CONFIG = {
     "age-gender-recognition":
         {
             "http": {
-                "endpoint": "v1/models/$model_name:predict",
+                "endpoint": "v2/models/$model_name/infer",
                 "header": "Content-type:application/json",
                 "body": '$query_input',
                 "response_fields_map": {
