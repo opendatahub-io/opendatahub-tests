@@ -30,8 +30,10 @@ from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
     ],
     indirect=True,
 )
-@pytest.mark.usefixtures("minio_pod")
+@pytest.mark.usefixtures("minio_pod", "mariadb", "trustyai_db_ca_secret")
 class TestPreUpgradeTrustyAIService:
+    """Pre-upgrade TrustyAI on PVC with MariaDB on standby for post-upgrade DB migration."""
+
     @pytest.mark.pre_upgrade
     def test_trustyai_service_pre_upgrade_inference(
         self,
