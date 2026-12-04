@@ -2,7 +2,7 @@ import base64
 import json
 import os
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -19,6 +19,7 @@ from ocp_resources.gateway_gateway_networking_k8s_io import Gateway
 from ocp_resources.group import Group
 from ocp_resources.ingress_config_openshift_io import Ingress as IngressConfig
 from ocp_resources.resource import NamespacedResource, ResourceEditor
+from ocp_resources.service import Service
 from requests import Response
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -36,6 +37,7 @@ from utilities.resources.http_route import HTTPRoute
 from utilities.resources.llm_inference_service import LLMInferenceService
 from utilities.resources.maastenantconfig import MaasTenantConfig
 from utilities.resources.rate_limit_policy import RateLimitPolicy
+from utilities.resources.route import Route
 from utilities.resources.tenant import Tenant
 from utilities.resources.token_rate_limit_policy import TokenRateLimitPolicy
 
@@ -235,6 +237,93 @@ def host_from_ingress_domain(client) -> str:
     domain = ingress_config.instance.spec.get("domain")
     assert domain, "Ingress 'cluster' missing spec.domain (ingresses.config.openshift.io)"
     return f"maas.{domain}"
+
+
+@contextmanager
+def maas_gateway_external_route(
+    admin_client: DynamicClient,
+    gateway: Gateway,
+    hostname: str,
+) -> Generator[None]:
+    """Expose the default Gateway at the hostname used by MaaS clients.
+
+    Reuse existing Routes. Otherwise, temporarily add an HTTP listener when
+    needed and create an edge Route, leaving installed HTTPS certificates alone.
+
+    Args:
+        admin_client: Client used to manage the Gateway and Route.
+        gateway: Default MaaS Gateway to expose.
+        hostname: External hostname expected by the MaaS API fixtures.
+
+    Yields:
+        Control while the external Route is available.
+    """
+    if any(route.instance.spec.host == hostname for route in Route.get(client=admin_client)):
+        yield
+        return
+
+    listeners = gateway.instance.to_dict()["spec"]["listeners"]
+    with ExitStack() as stack:
+        if not any(
+            listener["protocol"] == "HTTP" and listener["port"] == 80 and listener.get("hostname") in (None, hostname)
+            for listener in listeners
+        ):
+            stack.enter_context(
+                cm=ResourceEditor(
+                    patches={
+                        gateway: {
+                            "spec": {
+                                "listeners": [
+                                    *listeners,
+                                    {
+                                        "name": "maas-test-http",
+                                        "port": 80,
+                                        "protocol": "HTTP",
+                                        "allowedRoutes": {"namespaces": {"from": "All"}},
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                )
+            )
+        services = []
+        for services in TimeoutSampler(
+            wait_timeout=120,
+            sleep=2,
+            func=lambda: [
+                service
+                for service in Service.get(
+                    client=admin_client,
+                    namespace=gateway.namespace,
+                    label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+                )
+                if any(port.port == 80 for port in service.instance.spec.ports)
+            ],
+        ):
+            if services:
+                break
+        assert len(services) == 1, "Expected one default Gateway Service exposing HTTP port 80"
+        route = stack.enter_context(
+            cm=Route(
+                client=admin_client,
+                namespace=gateway.namespace,
+                name="maas-api-test",
+                host=hostname,
+                to={"kind": "Service", "name": services[0].name, "weight": 100},
+                port={"targetPort": 80},
+                tls={"termination": "edge", "insecureEdgeTerminationPolicy": "Redirect"},
+                teardown=True,
+            )
+        )
+        for instance in TimeoutSampler(wait_timeout=120, sleep=2, func=lambda: route.instance):
+            if any(
+                condition.type == "Admitted" and condition.status == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            ):
+                break
+        yield
 
 
 def wait_for_authorino_auth_path(

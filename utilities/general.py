@@ -652,3 +652,36 @@ def collect_pod_information(pod: Pod) -> None:
                 LOGGER.warning(f"For pod: {pod.name} container: {container} log collection failed.")
     except Exception:  # noqa: BLE001
         LOGGER.warning(f"For pod: {pod.name} information gathering failed.")
+
+
+def wait_for_deployment_rollout(
+    deployment: Deployment,
+    previous_generation: int,
+) -> None:
+    """Wait for a new Deployment generation to replace all previous replicas.
+
+    Require a newer observed generation and matching total, updated, available,
+    and ready replica counts so old surge replicas cannot still receive traffic.
+
+    Args:
+        deployment: Deployment being rolled out.
+        previous_generation: Deployment generation observed before the rollout.
+    """
+    for instance in TimeoutSampler(
+        wait_timeout=240,
+        sleep=2,
+        func=lambda: deployment.instance,
+    ):
+        generation = int(instance.metadata.generation or 0)
+        desired_replicas = int(instance.spec.replicas or 0)
+        status = instance.status
+
+        if (
+            generation > previous_generation
+            and int(status.observedGeneration or 0) >= generation
+            and int(status.replicas or 0) == desired_replicas
+            and int(status.updatedReplicas or 0) == desired_replicas
+            and int(status.availableReplicas or 0) == desired_replicas
+            and int(status.readyReplicas or 0) == desired_replicas
+        ):
+            return

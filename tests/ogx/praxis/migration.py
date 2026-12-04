@@ -1,6 +1,5 @@
 import structlog
 from kubernetes.dynamic import DynamicClient
-from ocp_resources.deployment import Deployment
 from ocp_resources.job import Job
 from ocp_resources.resource import ResourceEditor
 from ocp_resources.utils.resource_constants import ResourceConstants
@@ -13,7 +12,10 @@ from tests.ogx.praxis.constants import (
     PRAXIS_CONNECTION_SECRET_KEY,
     PRAXIS_GATEWAY_POD_LABELS,
 )
+from utilities.general import wait_for_deployment_rollout
 from utilities.resources.ogx_server import OgxServer
+
+__all__ = ["run_migration", "wait_for_deployment_rollout"]
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -21,43 +23,6 @@ LOGGER = structlog.get_logger(name=__name__)
 _MIGRATION_JOB_NAME_SUFFIX: str = "-praxis-migration"
 _MIGRATION_JOB_TIMEOUT: int = 600
 _MIGRATION_JOB_POLL_INTERVAL: int = 2
-_DEPLOYMENT_ROLLOUT_TIMEOUT: int = 240
-
-
-def wait_for_deployment_rollout(
-    deployment: Deployment,
-    previous_generation: int,
-) -> None:
-    """Wait for a new Deployment generation to replace all previous replicas.
-
-    The migration Job can complete before the operator finishes rolling out the
-    Praxis-mode OGX configuration. Waiting only for ready and updated replicas is
-    also insufficient because an old surge replica can remain ready and receive
-    traffic. This wait therefore requires a newer observed generation and full
-    convergence of the total, updated, available, and ready replica counts.
-
-    Args:
-        deployment: Deployment updated as part of the migration.
-        previous_generation: Deployment generation observed before migration.
-    """
-    for instance in TimeoutSampler(
-        wait_timeout=_DEPLOYMENT_ROLLOUT_TIMEOUT,
-        sleep=_MIGRATION_JOB_POLL_INTERVAL,
-        func=lambda: deployment.instance,
-    ):
-        generation = int(instance.metadata.generation or 0)
-        desired_replicas = int(instance.spec.replicas or 0)
-        status = instance.status
-
-        if (
-            generation > previous_generation
-            and int(status.observedGeneration or 0) >= generation
-            and int(status.replicas or 0) == desired_replicas
-            and int(status.updatedReplicas or 0) == desired_replicas
-            and int(status.availableReplicas or 0) == desired_replicas
-            and int(status.readyReplicas or 0) == desired_replicas
-        ):
-            return
 
 
 def run_migration(

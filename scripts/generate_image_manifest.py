@@ -38,6 +38,7 @@ KNOWN_REGISTRIES: tuple[str, ...] = (
     "ghcr.io",
     "docker.io",
     "registry.redhat.io",
+    "registry.access.redhat.com",
     "public.ecr.aws",
     "icr.io",
     "nvcr.io",

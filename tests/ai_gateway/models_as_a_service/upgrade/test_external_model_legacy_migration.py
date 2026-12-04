@@ -1,14 +1,18 @@
 import pytest
+import requests
 import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.maas_auth_policy import MaaSAuthPolicy
 from ocp_resources.maas_model_ref import MaaSModelRef
 from ocp_resources.maas_subscription import MaaSSubscription
 from ocp_resources.namespace import Namespace
+from ocp_resources.secret import Secret
 
 from tests.ai_gateway.models_as_a_service.upgrade.utils import (
     LegacyMigrationBaseline,
     verify_inference_external_model_programmed,
+    verify_legacy_migration_credential,
+    verify_legacy_migration_inference,
     verify_maas_auth_policy_exists,
     verify_maas_model_ref_exists,
     verify_maas_subscription_ready,
@@ -30,6 +34,7 @@ LOGGER = structlog.get_logger(name=__name__)
     "capture_legacy_migration_baseline_fixture",
 )
 @pytest.mark.pre_upgrade
+@pytest.mark.tier1
 class TestPreUpgradeLegacyExternalModelMigration:
     """Deploy legacy ExternalModel networking state before upgrade.
 
@@ -47,6 +52,23 @@ class TestPreUpgradeLegacyExternalModelMigration:
         """Given pre-upgrade cluster, when legacy ExternalModel is deployed, then the CR exists."""
         assert legacy_migration_external_model.exists, (
             f"Legacy ExternalModel '{legacy_migration_external_model.name}' was not created"
+        )
+
+    def test_external_provider_receipt_before_upgrade(
+        self,
+        request_session_http: requests.Session,
+        maas_upgrade_base_url: str,
+        legacy_migration_namespace: Namespace,
+        legacy_migration_api_key: str,
+        legacy_migration_upstream_endpoint: str,
+    ) -> None:
+        """Given legacy IPP, when inference is sent, then the provider receives its model and credential."""
+        verify_legacy_migration_inference(
+            session=request_session_http,
+            base_url=maas_upgrade_base_url,
+            namespace=legacy_migration_namespace.name,
+            api_key=legacy_migration_api_key,
+            endpoint=legacy_migration_upstream_endpoint,
         )
 
     def test_legacy_maas_networking_present(
@@ -93,6 +115,7 @@ class TestPreUpgradeLegacyExternalModelMigration:
     "capture_legacy_migration_baseline_fixture",
 )
 @pytest.mark.post_upgrade
+@pytest.mark.tier1
 class TestPostUpgradeLegacyExternalModelMigration:
     """Validate legacy ExternalModel supersede behavior after upgrade.
 
@@ -113,6 +136,44 @@ class TestPostUpgradeLegacyExternalModelMigration:
             external_model=legacy_migration_inference_external_model,
         )
         LOGGER.info(f"Inference ExternalModel programmed HTTPRoute '{http_route_name}'")
+
+    def test_external_provider_receipt_after_upgrade(
+        self,
+        require_inference_external_model_crd: None,
+        admin_client: DynamicClient,
+        request_session_http: requests.Session,
+        maas_upgrade_base_url: str,
+        legacy_migration_namespace: Namespace,
+        legacy_migration_api_key: str,
+        legacy_migration_upstream_endpoint: str,
+        legacy_migration_inference_external_model: ExternalModel,
+        legacy_migration_baseline_fixture: LegacyMigrationBaseline,
+    ) -> None:
+        """Given migration, when reusing the client key, then the same provider validates model and credential."""
+        verify_inference_external_model_programmed(external_model=legacy_migration_inference_external_model)
+        wait_for_legacy_maas_prefixed_networking_deleted(
+            client=admin_client,
+            model_name=legacy_migration_baseline_fixture["model_name"],
+            namespace=legacy_migration_namespace.name,
+        )
+        verify_legacy_migration_inference(
+            session=request_session_http,
+            base_url=maas_upgrade_base_url,
+            namespace=legacy_migration_namespace.name,
+            api_key=legacy_migration_api_key,
+            endpoint=legacy_migration_upstream_endpoint,
+        )
+
+    def test_provider_credential_preserved_after_upgrade(
+        self,
+        legacy_migration_credential_secret: Secret,
+        legacy_migration_baseline_fixture: LegacyMigrationBaseline,
+    ) -> None:
+        """Given a pre-upgrade provider credential, when migration finishes, then its Secret and value survive."""
+        verify_legacy_migration_credential(
+            secret=legacy_migration_credential_secret,
+            baseline=legacy_migration_baseline_fixture,
+        )
 
     @pytest.mark.dependency(name="test_legacy_maas_networking_removed")
     def test_legacy_maas_networking_removed(
