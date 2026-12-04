@@ -1,36 +1,68 @@
-from optimum.intel.openvino import OVModelForCausalLM
-from transformers import AutoTokenizer
+"""Prove that installed CPU PyTorch executes through the OpenVINO backend."""
 
-#
-# Explanation of what's being tested:
-#  - transformers integration:
-#      * AutoTokenizer ensures tokenization functionality from the
-#        Transformers library is correctly integrated.
-#
-#  - optimum.intel.openvino integration:
-#      * OVModelForCausalLM ensures Transformers models can be loaded,
-#        converted, and executed with OpenVINO optimizations via optimum.intel.
-#
+import importlib
 
-# Model name compatible with OpenVINO optimizations
-model_name = "gpt2"
+import openvino.torch  # noqa: F401
+import torch
 
-# Load tokenizer (Transformers API)
-tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path=model_name)
-tokenizer.pad_token = tokenizer.eos_token
+if "openvino" not in torch.compiler.list_backends():
+    raise AssertionError("openvino backend is not registered in torch.compiler")
 
-# Load optimized model (Optimum Intel API with OpenVINO backend)
-model = OVModelForCausalLM.from_pretrained(model_id=model_name, export=True)
+# OpenVINO has two transparent fallback paths; turn both into test failures so
+# numerical agreement cannot hide a failed OpenVINO conversion or execution.
+ov_backend = importlib.import_module(
+    name="openvino.frontend.pytorch.torchdynamo.backend",
+)
+ov_execute = importlib.import_module(
+    name="openvino.frontend.pytorch.torchdynamo.execute",
+)
 
-# Prepare input text
-prompt = "Testing transformers and optimum.intel integration"
-inputs = tokenizer(text=prompt, return_tensors="pt", padding=True)
-input_ids = inputs.input_ids
-attention_mask = inputs.attention_mask
 
-# Generate output (testing both transformers tokenization & OpenVINO inference)
-output_ids = model.generate(input_ids=input_ids, attention_mask=attention_mask, max_length=40)
-generated_text = tokenizer.decode(token_ids=output_ids[0], skip_special_tokens=True)
+def reject_inductor_fallback(*_args, **_kwargs):
+    raise AssertionError("OpenVINO backend attempted Torch Inductor fallback")
 
-print("Prompt:", prompt)
-print("Generated text:", generated_text)
+
+openvino_calls = 0
+original_openvino_call = ov_execute.OpenVINOGraphModule.__call__
+
+
+def require_openvino_execution(self, *args):
+    global openvino_calls
+    result = original_openvino_call(self, *args)  # noqa: FCN001
+    if self.perm_fallback:
+        raise AssertionError("OpenVINO partition fell back to native PyTorch")
+    openvino_calls += 1
+    return result
+
+
+ov_backend.compile_fx = reject_inductor_fallback
+ov_execute.OpenVINOGraphModule.__call__ = require_openvino_execution
+
+
+def workload(left, right, bias):
+    return torch.relu(input=torch.matmul(input=left, other=right) + bias)
+
+
+torch.manual_seed(seed=7)
+inputs = (
+    torch.randn(4, 8, dtype=torch.float32),  # noqa: FCN001
+    torch.randn(8, 6, dtype=torch.float32),  # noqa: FCN001
+    torch.randn(6, dtype=torch.float32),  # noqa: FCN001
+)
+expected = workload(*inputs)
+compiled = torch.compile(
+    model=workload,
+    backend="openvino",
+    options={"device": "CPU", "inference_precision": "f32"},
+)
+actual = compiled(*inputs)
+torch.testing.assert_close(actual=actual, expected=expected)
+
+# Exercise the already-compiled graph with different values of the same shape.
+second_inputs = tuple(torch.randn_like(input=value) for value in inputs)
+torch.testing.assert_close(actual=compiled(*second_inputs), expected=workload(*second_inputs))
+
+if openvino_calls < 2:
+    raise AssertionError(f"expected OpenVINO execution on both calls; observed {openvino_calls}")
+
+print(f"PASS torch={torch.__version__} openvino_execution_calls={openvino_calls}")
