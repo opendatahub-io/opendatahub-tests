@@ -194,9 +194,7 @@ def db_credentials_secret(
     In post-upgrade mode for PVC/DB upgrade namespaces, reuses the secret created during
     pre-upgrade. Otherwise creates a new secret with MariaDB connection details.
     """
-    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(
-        namespace_name=model_namespace.name
-    ):
+    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(namespace_name=model_namespace.name):
         secret = Secret(
             client=admin_client,
             name=DB_CREDENTIALS_SECRET_NAME,
@@ -240,9 +238,7 @@ def mariadb(
     In post-upgrade mode for PVC/DB upgrade namespaces, fetches the
     pre-existing MariaDB deployment. Otherwise creates a fresh deployment.
     """
-    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(
-        namespace_name=model_namespace.name
-    ):
+    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(namespace_name=model_namespace.name):
         deployment = Deployment(
             client=admin_client,
             name="mariadb",
@@ -275,9 +271,7 @@ def trustyai_db_ca_secret(
     Copies the CA certificate from MariaDB's CA secret for TrustyAI to use.
     In post-upgrade mode for PVC/DB upgrade namespaces, reuses the pre-created secret.
     """
-    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(
-        namespace_name=model_namespace.name
-    ):
+    if pytestconfig.option.post_upgrade and _should_reuse_upgrade_db_resources(namespace_name=model_namespace.name):
         secret = Secret(
             client=admin_client,
             name=f"{TRUSTYAI_SERVICE_NAME}-db-ca",
