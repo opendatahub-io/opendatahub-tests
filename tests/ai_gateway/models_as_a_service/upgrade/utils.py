@@ -1,8 +1,11 @@
 import base64
+import hashlib
 import json
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from typing import Any, TypedDict
+from uuid import uuid4
 
 import pytest
 import requests
@@ -23,6 +26,7 @@ from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
+from tests.ai_gateway.image_constants import AiGatewayImages
 from tests.ai_gateway.models_as_a_service.body_base_routing.pre_auth_model_header.utils import (
     BBR_ENVOY_FILTER_NAME,
     get_bbr_envoy_filter_config_patches,
@@ -103,7 +107,7 @@ LEGACY_MIGRATION_MODEL_NAME = "upgrade-maas-legacy-em"
 LEGACY_MIGRATION_SECRET_NAME = f"{LEGACY_MIGRATION_MODEL_NAME}-api-key"
 LEGACY_MIGRATION_AUTH_POLICY_NAME = "upgrade-maas-legacy-em-auth"
 LEGACY_MIGRATION_SUBSCRIPTION_NAME = "upgrade-maas-legacy-em-sub"
-LEGACY_MIGRATION_ENDPOINT = "httpbin.org"
+LEGACY_MIGRATION_UPSTREAM_NAME = "migration-upstream"
 LEGACY_MIGRATION_TARGET_MODEL = "gpt-3.5-turbo"
 MAAS_LEGACY_MIGRATION_BASELINE_CM_NAME = "maas-legacy-migration-baseline"
 MAAS_LEGACY_MIGRATION_BASELINE_CM_KEY = "legacy_migration_baseline"
@@ -175,6 +179,8 @@ class LegacyMigrationBaseline(TypedDict):
     auth_policy_namespace: str
     subscription_name: str
     subscription_namespace: str
+    provider_credential_uid: str
+    provider_credential_sha256: str
 
 
 def _config_map_string_data(config_map: ConfigMap) -> dict[str, str]:
@@ -568,6 +574,142 @@ def wait_for_inference_external_model_httproute(
     )
 
 
+@contextmanager
+def legacy_migration_upstream(
+    client: DynamicClient,
+    namespace: str,
+    credential_secret: Secret,
+    post_upgrade: bool,
+    teardown: bool,
+) -> Generator[str, Any, Any]:
+    """Keep the same TLS upstream across the separate pre/post-upgrade processes.
+
+    Args:
+        client: Kubernetes client.
+        namespace: Namespace shared with the legacy model.
+        credential_secret: Provider credential mounted into the upstream.
+        post_upgrade: Reuse existing resources without repairing or recreating them.
+        teardown: Remove resources when the upgrade runner requests cleanup.
+
+    Yields:
+        The upstream's stable service DNS name.
+    """
+    name = LEGACY_MIGRATION_UPSTREAM_NAME
+    endpoint = f"{name}.{namespace}.svc.cluster.local"
+    cert_name = f"{name}-tls"
+    script_name = "migration_upstream.py"
+    script = Path(__file__).with_name(script_name).read_text()
+    resources = [
+        ConfigMap(client=client, namespace=namespace, name=name, data={script_name: script}, teardown=teardown),
+        Service(
+            client=client,
+            namespace=namespace,
+            name=name,
+            annotations={"service.beta.openshift.io/serving-cert-secret-name": cert_name},
+            selector={"app": name},
+            ports=[{"name": "https", "port": 443, "targetPort": 8443}],
+            teardown=teardown,
+        ),
+        Deployment(
+            client=client,
+            namespace=namespace,
+            name=name,
+            replicas=1,
+            selector={"matchLabels": {"app": name}},
+            template={
+                "metadata": {"labels": {"app": name}},
+                "spec": {
+                    "automountServiceAccountToken": False,
+                    "containers": [
+                        {
+                            "name": "upstream",
+                            "image": AiGatewayImages.MIGRATION_UPSTREAM,
+                            "command": ["python3", f"/opt/upstream/{script_name}"],
+                            "env": [
+                                {"name": "TARGET_MODEL", "value": LEGACY_MIGRATION_TARGET_MODEL},
+                                {"name": "PROVIDER_ID", "value": endpoint},
+                                {"name": "PROVIDER_KEY_FILE", "value": "/etc/provider/api-key"},
+                            ],
+                            "ports": [{"name": "https", "containerPort": 8443}],
+                            "readinessProbe": {"httpGet": {"path": "/healthz", "port": "https", "scheme": "HTTPS"}},
+                            "resources": {
+                                "requests": {"cpu": "10m", "memory": "32Mi"},
+                                "limits": {"memory": "128Mi"},
+                            },
+                            "volumeMounts": [
+                                {"name": "script", "mountPath": "/opt/upstream", "readOnly": True},
+                                {"name": "tls", "mountPath": "/etc/tls", "readOnly": True},
+                                {"name": "credential", "mountPath": "/etc/provider", "readOnly": True},
+                            ],
+                        }
+                    ],
+                    "volumes": [
+                        {"name": "script", "configMap": {"name": name}},
+                        {"name": "tls", "secret": {"secretName": cert_name}},
+                        {"name": "credential", "secret": {"secretName": credential_secret.name}},
+                    ],
+                },
+            },
+            teardown=teardown,
+        ),
+    ]
+    with ExitStack() as stack:
+        for resource in resources:
+            if post_upgrade:
+                assert resource.exists, f"Pre-upgrade upstream {resource.kind} {namespace}/{name} is missing"
+                if teardown:
+                    stack.callback(resource.delete, wait=True)  # noqa: FCN001 (callback is positional-only)
+            else:
+                stack.enter_context(cm=resource)
+        deployment = resources[-1]
+        deployment.wait_for_condition(condition="Available", status="True", timeout=300)
+        yield endpoint
+
+
+def verify_legacy_migration_inference(
+    session: requests.Session,
+    base_url: str,
+    namespace: str,
+    api_key: str,
+    endpoint: str,
+) -> None:
+    """Verify provider identity, target model, and injected credential through the gateway.
+
+    Args:
+        session: HTTP session with the gateway CA configured.
+        base_url: MaaS API base URL on the default Gateway.
+        namespace: Namespace of the migrated model.
+        api_key: Client key created before upgrade.
+        endpoint: Expected upstream identity in the receipt.
+    """
+    nonce = uuid4().hex
+    gateway_url = base_url.removesuffix("/maas-api")
+    url = f"{gateway_url}/{namespace}/{LEGACY_MIGRATION_MODEL_NAME}/v1/chat/completions"
+
+    def request_receipt() -> requests.Response:
+        return session.post(
+            url=url,
+            headers=build_maas_headers(token=api_key),
+            json={
+                "model": LEGACY_MIGRATION_MODEL_NAME,
+                "messages": [{"role": "user", "content": nonce}],
+                "max_tokens": 32,
+            },
+            timeout=30,
+        )
+
+    for response in TimeoutSampler(wait_timeout=300, sleep=5, func=request_receipt):
+        if response.status_code == 200:
+            break
+    assert response.status_code == 200, f"Inference failed with HTTP {response.status_code}"
+    try:
+        content = response.json()["choices"][0]["message"]["content"]
+        receipt = json.loads(content)
+    except ValueError, KeyError, IndexError, TypeError:
+        raise AssertionError("Inference did not return a valid upstream receipt") from None
+    assert receipt == {"provider": endpoint, "nonce": nonce}, "Inference returned an unexpected upstream receipt"
+
+
 def capture_legacy_migration_baseline(
     client: DynamicClient,
     model_name: str,
@@ -577,6 +719,7 @@ def capture_legacy_migration_baseline(
 ) -> LegacyMigrationBaseline:
     """Snapshot legacy external model migration state before upgrade."""
     legacy_resource_name = legacy_external_model_resource_name(model_name=model_name)
+    credential = Secret(client=client, namespace=model_namespace, name=LEGACY_MIGRATION_SECRET_NAME).instance
     baseline: LegacyMigrationBaseline = {
         "model_name": model_name,
         "model_namespace": model_namespace,
@@ -585,9 +728,25 @@ def capture_legacy_migration_baseline(
         "auth_policy_namespace": auth_policy.namespace,
         "subscription_name": subscription.name,
         "subscription_namespace": subscription.namespace,
+        "provider_credential_uid": str(credential.metadata.uid),
+        "provider_credential_sha256": hashlib.sha256(credential.data["api-key"].encode()).hexdigest(),
     }
     LOGGER.info(f"Captured legacy external model migration baseline: {baseline}")
     return baseline
+
+
+def verify_legacy_migration_credential(secret: Secret, baseline: LegacyMigrationBaseline) -> None:
+    """Verify the original provider Secret and credential survived the upgrade.
+
+    Args:
+        secret: Existing provider credential Secret.
+        baseline: Pre-upgrade snapshot containing its identity and digest.
+    """
+    credential = secret.instance
+    assert str(credential.metadata.uid) == baseline["provider_credential_uid"], "Provider Secret was replaced"
+    actual_digest = hashlib.sha256(credential.data["api-key"].encode()).hexdigest()
+    unchanged = actual_digest == baseline["provider_credential_sha256"]
+    assert unchanged, "Provider credential changed during upgrade"
 
 
 def save_legacy_migration_baseline_to_configmap(

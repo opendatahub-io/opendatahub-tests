@@ -1,6 +1,7 @@
 from collections.abc import Generator
 from contextlib import ExitStack
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import requests
@@ -28,7 +29,6 @@ from tests.ai_gateway.models_as_a_service.maas_subscription.utils import (
 )
 from tests.ai_gateway.models_as_a_service.upgrade.utils import (
     LEGACY_MIGRATION_AUTH_POLICY_NAME,
-    LEGACY_MIGRATION_ENDPOINT,
     LEGACY_MIGRATION_MODEL_NAME,
     LEGACY_MIGRATION_NAMESPACE,
     LEGACY_MIGRATION_SECRET_NAME,
@@ -52,6 +52,7 @@ from tests.ai_gateway.models_as_a_service.upgrade.utils import (
     create_and_persist_tenant_api_key,
     delete_multitenant_upgrade_api_key_secrets,
     inference_external_model_for_baseline,
+    legacy_migration_upstream,
     load_legacy_migration_baseline_from_configmap,
     load_maas_api_key_from_secret,
     load_maas_baseline_from_configmap,
@@ -388,11 +389,32 @@ def legacy_migration_credential_secret(
         with Secret(
             **secret_kwargs,
             type="Opaque",
-            string_data={"api-key": "e2e-test-key"},
+            string_data={"api-key": f"migration-{uuid4().hex}"},
             teardown=teardown_resources,
             wait_for_resource=True,
         ) as secret:
             yield secret
+
+
+@pytest.fixture(scope="session")
+def legacy_migration_upstream_endpoint(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    legacy_migration_namespace: Namespace,
+    legacy_migration_credential_secret: Secret,
+    teardown_resources: bool,
+) -> Generator[str, Any, Any]:
+    """The same credential-checking provider before and after the platform upgrade."""
+    namespace = legacy_migration_namespace.name
+    assert namespace is not None
+    with legacy_migration_upstream(
+        client=admin_client,
+        namespace=namespace,
+        credential_secret=legacy_migration_credential_secret,
+        post_upgrade=pytestconfig.option.post_upgrade,
+        teardown=teardown_resources,
+    ) as endpoint:
+        yield endpoint
 
 
 @pytest.fixture(scope="session")
@@ -401,6 +423,7 @@ def legacy_migration_external_model(
     admin_client: DynamicClient,
     legacy_migration_namespace: Namespace,
     legacy_migration_credential_secret: Secret,
+    legacy_migration_upstream_endpoint: str,
     teardown_resources: bool,
 ) -> Generator[LegacyExternalModel, Any, Any]:
     """Legacy maas.opendatahub.io ExternalModel deployed pre-upgrade for migration validation."""
@@ -422,7 +445,7 @@ def legacy_migration_external_model(
             **external_model_kwargs,
             provider="openai",
             target_model=LEGACY_MIGRATION_TARGET_MODEL,
-            endpoint=LEGACY_MIGRATION_ENDPOINT,
+            endpoint=legacy_migration_upstream_endpoint,
             credential_ref={"name": legacy_migration_credential_secret.name},
             teardown=teardown_resources,
             wait_for_resource=True,
@@ -541,6 +564,66 @@ def legacy_migration_subscription(
             wait_for_resource=True,
         ) as subscription:
             yield subscription
+
+
+@pytest.fixture(scope="session")
+def legacy_migration_api_key(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    request_session_http: requests.Session,
+    current_client_token: str,
+    maas_upgrade_base_url: str,
+    legacy_migration_namespace: Namespace,
+    legacy_migration_auth_policy: MaaSAuthPolicy,
+    legacy_migration_subscription: MaaSSubscription,
+    teardown_resources: bool,
+) -> Generator[RedactedString, Any, Any]:
+    """Client key minted before upgrade and loaded, without replacement, afterward."""
+    secret_name = "legacy-migration-client-key"  # pragma: allowlist secret
+    namespace = legacy_migration_namespace.name
+    assert namespace is not None
+    secret = Secret(client=admin_client, namespace=namespace, name=secret_name)
+    if pytestconfig.option.post_upgrade:
+        api_key = load_maas_api_key_from_secret(
+            client=admin_client,
+            namespace=namespace,
+            secret_name=secret_name,
+            secret_key="api-key",  # pragma: allowlist secret
+        )
+        try:
+            yield api_key
+        finally:
+            if teardown_resources:
+                secret.delete(wait=True)
+        return
+
+    legacy_migration_auth_policy.wait_for_condition(condition="Ready", status="True", timeout=300)
+    legacy_migration_subscription.wait_for_condition(condition="Ready", status="True", timeout=300)
+    wait_for_auth_policy_accepted(
+        admin_client=admin_client,
+        policy_name=MAAS_GATEWAY_AUTH_POLICY_NAME,
+        namespace=MAAS_GATEWAY_NAMESPACE,
+        timeout=300,
+    )
+    response, body = create_api_key(
+        base_url=maas_upgrade_base_url,
+        ocp_user_token=current_client_token,
+        request_session_http=request_session_http,
+        api_key_name=secret_name,
+        subscription=legacy_migration_subscription.name,
+        expires_in="30h",
+    )
+    assert_api_key_created_ok(resp=response, body=body, required_fields=("id", "key"))
+    api_key = RedactedString(value=body["key"])
+    with Secret(
+        client=admin_client,
+        namespace=secret.namespace,
+        name=secret.name,
+        string_data={"api-key": str(api_key)},
+        teardown=teardown_resources,
+        wait_for_resource=True,
+    ):
+        yield api_key
 
 
 @pytest.fixture(scope="session")
