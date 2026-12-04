@@ -1,6 +1,6 @@
 import uuid
 from collections.abc import Generator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -28,7 +28,7 @@ def restart_trustyai_operator(trustyai_operator_deployment: Deployment) -> None:
     preserves live replicas when opendatahub.io/managed is unset, so a
     force-owned SSA apply can permanently lock Managed TrustyAI at replicas:0.
     """
-    restarted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    restarted_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     template_meta = trustyai_operator_deployment.instance.spec.template.metadata
     annotations = dict(getattr(template_meta, "annotations", None) or {})
     annotations[TRUSTYAI_OPERATOR_RESTART_ANNOTATION] = restarted_at
@@ -45,6 +45,7 @@ def restart_trustyai_operator(trustyai_operator_deployment: Deployment) -> None:
             }
         }
     ).update()
+
 
 # Mirrors the user RBAC template from resources/evalhub-user-rbac-template.yaml.
 # evaluations/collections/providers are virtual SAR resources — not real CRDs.
