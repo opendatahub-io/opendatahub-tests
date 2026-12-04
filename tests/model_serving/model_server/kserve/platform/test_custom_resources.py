@@ -27,14 +27,15 @@ def wait_for_isvc_model_status(isvc: InferenceService, target_model_state: str, 
 
     samples = TimeoutSampler(wait_timeout=60 * 25, sleep=5, func=lambda: isvc.instance.status.modelStatus)
 
-    sample = None
+    last_status = None
     try:
         for status in samples:
             if status:
                 # keep the last non-empty status, it is the fallback if the latest read fails
-                sample = status
+                last_status = status
             if (
                 status
+                and getattr(status, "states", None)
                 and status.states.targetModelState == target_model_state
                 and status.transitionStatus == transition_status
             ):
@@ -43,9 +44,9 @@ def wait_for_isvc_model_status(isvc: InferenceService, target_model_state: str, 
     except TimeoutExpiredError as exp:
         # modelStatus.lastFailureInfo carries the storage-initializer error that explains the timeout
         try:
-            model_status = isvc.instance.to_dict().get("status", {}).get("modelStatus") or sample
+            model_status = (isvc.instance.to_dict().get("status") or {}).get("modelStatus") or last_status
         except ApiException:  # the ISVC may be deleted by now, the retained sample still explains the timeout
-            model_status = sample
+            model_status = last_status
         error_message = (
             f"{isvc.name} did not reach target model state {target_model_state} with transition status "
             f"{transition_status}. Last model status: {model_status}"
