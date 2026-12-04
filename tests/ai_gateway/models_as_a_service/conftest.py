@@ -1,6 +1,7 @@
 import base64
 import urllib.request
 from collections.abc import Generator
+from copy import deepcopy
 from typing import Any
 
 import pytest
@@ -1140,15 +1141,35 @@ def maas_gateway_api(
 
     if gw.exists:
         LOGGER.info(f"Reusing existing gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
+        listeners = deepcopy(x=gw.instance.to_dict()["spec"]["listeners"])
+        for listener in listeners:
+            # LLM-d scenarios create namespaces outside the installed Gateway's selector.
+            # Keep each listener's certificate and hostname so MaaS re-encrypt routes remain valid.
+            listener.setdefault("allowedRoutes", {})["namespaces"] = {"from": "All"}
         with ResourceEditor(
             patches={
                 gw: {
                     "metadata": {"annotations": {"security.opendatahub.io/authorino-tls-bootstrap": "true"}},
-                    "spec": {"listeners": maas_gateway_listeners(hostname=maas_gateway_api_hostname)},
+                    "spec": {"listeners": listeners},
                 }
             }
         ):
-            gw.wait_for_condition(condition="Programmed", status="True", timeout=300)
+
+            def current_gateway() -> dict[str, Any]:
+                return gw.instance.to_dict()
+
+            for gateway_sample in TimeoutSampler(
+                wait_timeout=300,
+                sleep=1,
+                func=current_gateway,
+            ):
+                if any(
+                    condition.get("type") == "Programmed"
+                    and condition.get("status") == "True"
+                    and condition.get("observedGeneration") == gateway_sample["metadata"]["generation"]
+                    for condition in gateway_sample.get("status", {}).get("conditions", [])
+                ):
+                    break
             yield
     else:
         LOGGER.info(f"Creating gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
