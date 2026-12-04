@@ -1,5 +1,6 @@
 import pytest
 import structlog
+from kubernetes.client.exceptions import ApiException
 from ocp_resources.inference_service import InferenceService
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -28,13 +29,29 @@ def wait_for_isvc_model_status(isvc: InferenceService, target_model_state: str, 
 
     sample = None
     try:
-        for sample in samples:
-            if sample.states.targetModelState == target_model_state and sample.transitionStatus == transition_status:
+        for status in samples:
+            if status:
+                # keep the last non-empty status, it is the fallback if the latest read fails
+                sample = status
+            if (
+                status
+                and status.states.targetModelState == target_model_state
+                and status.transitionStatus == transition_status
+            ):
                 return
 
-    except TimeoutExpiredError:
-        LOGGER.error(f"Status of {isvc.name} is {sample}")
-        raise
+    except TimeoutExpiredError as exp:
+        # modelStatus.lastFailureInfo carries the storage-initializer error that explains the timeout
+        try:
+            model_status = isvc.instance.to_dict().get("status", {}).get("modelStatus") or sample
+        except ApiException:  # the ISVC may be deleted by now, the retained sample still explains the timeout
+            model_status = sample
+        error_message = (
+            f"{isvc.name} did not reach target model state {target_model_state} with transition status "
+            f"{transition_status}. Last model status: {model_status}"
+        )
+        LOGGER.error(error_message)
+        raise TimeoutExpiredError(error_message) from exp
 
 
 @pytest.mark.parametrize(
@@ -76,7 +93,8 @@ class TestInferenceServiceCustomResources:
 
     @pytest.mark.parametrize(
         "s3_models_storage_uri",
-        [pytest.param({"model-dir": "test-dir"})],
+        # "test-dir" in the models bucket holds placeholder files, not a loadable model
+        [pytest.param({"model-dir": "openvino/model_repository/onnx"})],
         indirect=True,
     )
     @pytest.mark.dependency(depends=["test_isvc_with_invalid_models_s3_path"])
