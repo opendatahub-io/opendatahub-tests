@@ -209,21 +209,36 @@ def wait_for_replicas_in_deployment(deployment: Deployment, replicas: int, timeo
         raise
 
 
-def wait_for_deployment_rollout(deployment: Deployment, timeout: int = Timeout.TIMEOUT_5MIN) -> None:
+def wait_for_deployment_rollout(
+    deployment: Deployment,
+    timeout: int = Timeout.TIMEOUT_5MIN,
+    min_replicas: int = 0,
+) -> None:
     """Wait until a Deployment rolling update has fully converged.
 
     Unlike ``wait_for_replicas``, this waits for the controller to observe the
     latest generation and for updated pods to replace previous ones. Ready
     counts alone can still match the old ReplicaSet during an in-place rollout.
 
+    When ``min_replicas`` is set, ``spec.replicas`` must also be at least that
+    value. This rejects a finished rollout to zero (for example a Managed
+    TrustyAI operator stuck at ``replicas:0``), which would otherwise satisfy
+    the generation/updated/unavailable checks with all counts at 0. Prefer
+    ``spec.replicas`` over ``availableReplicas``: during scale-to-zero a
+    terminating pod can still be Ready, so available can stay 1 while desired
+    is already 0.
+
     Args:
         deployment: Deployment that was patched or annotated to trigger a rollout.
         timeout: Maximum wait time in seconds.
+        min_replicas: Minimum accepted ``spec.replicas``. Use ``1`` when a live
+            pod is required (for example TrustyAI operator restart).
 
     Raises:
         RuntimeError: If the rollout does not finish within ``timeout``.
     """
     last_status: Any = None
+    last_desired: int | None = None
     try:
         for instance in TimeoutSampler(
             wait_timeout=timeout,
@@ -236,16 +251,24 @@ def wait_for_deployment_rollout(deployment: Deployment, timeout: int = Timeout.T
             if status is None:
                 continue
             desired = instance.spec.replicas if instance.spec.replicas is not None else 1
+            last_desired = desired
             generation = instance.metadata.generation or 0
             observed = getattr(status, "observedGeneration", None) or 0
             updated = getattr(status, "updatedReplicas", None) or 0
             total = getattr(status, "replicas", None) or 0
             unavailable = getattr(status, "unavailableReplicas", None) or 0
-            if observed >= generation and updated >= desired and total <= updated and unavailable == 0:
+            if (
+                desired >= min_replicas
+                and observed >= generation
+                and updated >= desired
+                and total <= updated
+                and unavailable == 0
+            ):
                 return
     except TimeoutExpiredError as err:
         raise RuntimeError(
-            f"Deployment {deployment.name} rollout did not finish within {timeout}s. Last status: {last_status}"
+            f"Deployment {deployment.name} rollout did not finish within {timeout}s "
+            f"(min_replicas={min_replicas}, last desired={last_desired}). Last status: {last_status}"
         ) from err
 
 
@@ -256,10 +279,10 @@ def restart_trustyai_operator(trustyai_operator_deployment: Deployment, timeout:
     """Force a TrustyAI operator rolling restart without scaling to zero.
 
     Patches a pod-template annotation to bump the Deployment generation, then
-    waits for rollout completion. Scaling to 0 races with the platform TrustyAI
-    reconciler: MergeDeployments preserves live replicas when
-    ``opendatahub.io/managed`` is unset, so a force-owned SSA apply can
-    permanently lock Managed TrustyAI at ``replicas:0``.
+    waits for rollout completion with at least one desired replica. Scaling to
+    0 races with the platform TrustyAI reconciler: MergeDeployments preserves
+    live replicas when ``opendatahub.io/managed`` is unset, so a force-owned
+    SSA apply can permanently lock Managed TrustyAI at ``replicas:0``.
 
     Args:
         trustyai_operator_deployment: TrustyAI operator controller Deployment.
@@ -282,7 +305,7 @@ def restart_trustyai_operator(trustyai_operator_deployment: Deployment, timeout:
             }
         }
     ).update()
-    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=timeout)
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=timeout, min_replicas=1)
 
 
 def wait_for_inference_deployment_replicas(
