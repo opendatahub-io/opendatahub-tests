@@ -2404,10 +2404,10 @@ def operator_with_otel_tracing(
             }
         }
     ):
-        wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300)
+        wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300, min_replicas=1)
         yield trustyai_operator_deployment
 
-    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300)
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300, min_replicas=1)
 
 
 @pytest.fixture(scope="class")
