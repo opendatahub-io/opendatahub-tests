@@ -662,14 +662,15 @@ def verify_upload_data_to_trustyai_service(
     )
 
 
-def verify_trustyai_service_metric_registered_post_upgrade(
+def verify_trustyai_service_metric_not_persisted_after_restart(
     client: DynamicClient, trustyai_service: TrustyAIService, token: str, metric_name: str
 ) -> None:
-    """Verifies that a metric scheduled pre-upgrade was re-registered by TrustyAI after upgrade.
+    """Verifies that scheduled metric requests do not survive a TrustyAI service restart.
 
-    Fails with a clear message if the metric is missing, pointing to known 3.5 breaking changes:
-    referenceTag is now required and must exist in logged data; fitColumns must use original
-    column names, not mapped names.
+    PrometheusScheduler keeps scheduled requests in memory only, so a service pod restart
+    (for example the rollout triggered by a RHOAI operator upgrade) drops them regardless
+    of the storage backend. Stored data and observations are unaffected; only the schedule
+    registry is ephemeral.
     """
     tas_client = TrustyAIServiceClient(token=token, service=trustyai_service, client=client)
     metrics_response = tas_client.get_metrics(metric_name=metric_name)
@@ -680,11 +681,10 @@ def verify_trustyai_service_metric_registered_post_upgrade(
     metrics_data = json.loads(metrics_response.text)
     num_metrics = len(metrics_data.get("requests", []))
 
-    assert num_metrics >= 1, (
-        f"Pre-upgrade {metric_name} metric was not re-registered by TrustyAI after upgrade. "
-        f"Known causes: (1) referenceTag is now required and must exist in logged data, "
-        f"(2) fitColumns must use original column names, not mapped names. "
-        f"Check TrustyAI service logs for re-registration errors."
+    assert num_metrics == 0, (
+        f"Scheduled {metric_name} metric survived a TrustyAI service restart. "
+        f"If scheduled metrics are now persisted, update the post-upgrade tests to expect "
+        f"re-registration instead of re-scheduling."
     )
 
 
