@@ -1,5 +1,6 @@
 """Utilities for MaaS observability integration tests."""
 
+import json
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     LOKI_SERVICE_NAME_LABEL,
     LOKI_SUBSCRIPTION_LABEL,
     OTEL_COLLECTOR_CRD_NAME,
+    PROMETHEUS_HTTP_CONNECT_TIMEOUT,
+    PROMETHEUS_HTTP_READ_TIMEOUT,
     RHOAI_THANOS_QUERIER_ROUTE_NAME,
     THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
     USAGE_LOGGING_RESOURCES_WAIT_TIMEOUT,
@@ -198,7 +201,30 @@ class RbacScopedPrometheus(Prometheus):
 
     def _get_response(self, query: str) -> dict[str, Any]:
         separator = "&" if "?" in query else "?"
-        return super()._get_response(query=f"{query}{separator}namespace={self._rbac_namespace}")
+        # Thanos defaults to partial responses; request a complete result instead so a metric value
+        # is never read from an incomplete view of the cluster.
+        url = f"{self.api_url}{query}{separator}namespace={self._rbac_namespace}&partial_response=false"
+        # `Prometheus._get_response` calls `requests.get` without a timeout; reimplement it here so a
+        # hung route or proxy surfaces as a retried `requests.exceptions.Timeout` (the samplers used
+        # by the callers ignore exceptions by default) instead of blocking the test indefinitely.
+        response = requests.get(
+            url,
+            headers=self.headers,
+            verify=self.verify_ssl,
+            timeout=(PROMETHEUS_HTTP_CONNECT_TIMEOUT, PROMETHEUS_HTTP_READ_TIMEOUT),
+        )
+        try:
+            result: dict[str, Any] = json.loads(response.content)
+        except json.JSONDecodeError as json_exception:
+            LOGGER.error(
+                "Exception converting query response to JSON: "
+                f"exc_type={type(json_exception).__name__} response_status_code={response.status_code} "
+                f"content_type={response.headers.get('Content-Type')!r}"
+            )
+            raise
+        if result.get("warnings"):
+            raise AssertionError(f"Thanos returned unexpected query warnings: {result['warnings']}")
+        return result
 
     def get_scrape_interval(self) -> int:
         """Skip `Prometheus.get_scrape_interval`'s `/api/v1/targets` call.

@@ -26,6 +26,11 @@ LIMITADOR_DEPLOYMENT_NAMESPACES: tuple[str, ...] = (
 )
 
 METRICS_POLL_TIMEOUT: int = 240
+# Bound each Thanos querier HTTP call: an unresponsive route or kube-rbac-proxy would otherwise hang
+# a metric read past the poll timeout that is supposed to cap it. Kept well under METRICS_POLL_TIMEOUT
+# so a timed-out call is retried by the sampler instead of being the whole wait.
+PROMETHEUS_HTTP_CONNECT_TIMEOUT: float = 10
+PROMETHEUS_HTTP_READ_TIMEOUT: float = 60
 LIMITADOR_SERVICE_MONITOR_WAIT_TIMEOUT: int = 120
 USAGE_LOGGING_RESOURCES_WAIT_TIMEOUT: int = 120
 LIMITADOR_SCRAPE_INTERVAL_TEST_VALUE: str = "1m"

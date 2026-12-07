@@ -862,21 +862,36 @@ def get_token_usage_breakdown(resp: Response, *, fail_if_missing: bool = False) 
     except ValueError:
         if fail_if_missing:
             raise AssertionError(
-                f"Token usage not found: response body is not JSON; headers={dict(resp.headers)} body={resp.text[:500]}"
+                "Token usage not found: response body is not JSON; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')}"
             ) from None
         return None
 
     usage = body.get("usage") if isinstance(body, dict) else None
     if not isinstance(usage, dict):
         if fail_if_missing:
-            raise AssertionError(f"Response body has no 'usage' object: body={resp.text[:500]}")
+            body_keys = sorted(body) if isinstance(body, dict) else type(body).__name__
+            raise AssertionError(
+                "Response body has no 'usage' object; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')} body_keys={body_keys}"
+            )
         return None
 
     prompt_tokens = usage.get("prompt_tokens")
     completion_tokens = usage.get("completion_tokens")
     if not isinstance(prompt_tokens, int) or not isinstance(completion_tokens, int):
         if fail_if_missing:
-            raise AssertionError(f"usage.prompt_tokens/completion_tokens missing or not int: usage={usage}")
+            missing_fields = [
+                field_name
+                for field_name, field_value in (
+                    ("usage.prompt_tokens", prompt_tokens),
+                    ("usage.completion_tokens", completion_tokens),
+                )
+                if not isinstance(field_value, int)
+            ]
+            raise AssertionError(
+                f"Token usage missing from response body: {missing_fields}; usage_keys={sorted(usage)}"
+            )
         return None
 
     cached_tokens = 0

@@ -1414,6 +1414,21 @@ def make_tenant_model_accessible(
         yield subscription
 
 
+def _httproute_parent_conditions_snapshot(route: HTTPRoute) -> Any:
+    """Return HTTPRoute status.parents for timeout diagnostics, tolerating a route that is gone."""
+    try:
+        parent_statuses = getattr(route.instance.status, "parents", None) or []
+    except NotFoundError, ResourceNotFoundError:
+        return "(route not found)"
+    return [
+        {
+            "parentRef": getattr(parent_status, "parentRef", None),
+            "conditions": getattr(parent_status, "conditions", None),
+        }
+        for parent_status in parent_statuses
+    ]
+
+
 def wait_for_httproute_accepted_on_gateway(
     admin_client: DynamicClient,
     route_name: str,
@@ -1430,34 +1445,26 @@ def wait_for_httproute_accepted_on_gateway(
         ensure_exists=True,
     )
     try:
-        for _ in TimeoutSampler(
+        for accepted in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=lambda: route.exists,
+            func=httproute_accepted_on_gateway,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
+            route=route,
+            gateway_name=gateway_name,
+            gateway_namespace=gateway_namespace,
         ):
-            if httproute_accepted_on_gateway(
-                route=route,
-                gateway_name=gateway_name,
-                gateway_namespace=gateway_namespace,
-            ):
+            if accepted:
                 LOGGER.info(
                     f"HTTPRoute/{route_name} in '{route_namespace}' is Accepted by "
                     f"Gateway '{gateway_namespace}/{gateway_name}'"
                 )
                 return route
     except TimeoutExpiredError:
-        parent_conditions = [
-            {
-                "parentRef": getattr(parent_status, "parentRef", None),
-                "conditions": getattr(parent_status, "conditions", None),
-            }
-            for parent_status in (getattr(route.instance.status, "parents", None) or [])
-        ]
         raise AssertionError(
             f"HTTPRoute '{route_namespace}/{route_name}' was not Accepted by "
             f"Gateway '{gateway_namespace}/{gateway_name}' within {timeout}s; "
-            f"status.parents={parent_conditions!r}"
+            f"status.parents={_httproute_parent_conditions_snapshot(route=route)!r}"
         ) from None
 
 
