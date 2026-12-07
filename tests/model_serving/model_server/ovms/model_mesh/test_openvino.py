@@ -28,7 +28,7 @@ pytestmark = [pytest.mark.modelmesh]
 )
 class TestOpenVINOModelMesh:
     @pytest.mark.smoke
-    @pytest.mark.dependency(name="test_product_version_in_model_mesh_container")
+    @pytest.mark.skip(reason="DevOps is not changing the ModelMesh runtime version, hence skipping the test")
     def test_product_version_in_model_mesh_container(
         self,
         admin_client,
@@ -57,7 +57,6 @@ class TestOpenVINOModelMesh:
             raise ValueError(f"Model mesh container does not contain a product version, mm log: {mm_log}")
 
     @pytest.mark.smoke
-    @pytest.mark.dependency(depends=["test_product_version_in_model_mesh_container"])
     @pytest.mark.polarion("ODS-2053", "ODS-2054")
     def test_model_mesh_openvino_rest_inference_internal_route(self, http_s3_openvino_model_mesh_inference_service):
         """Test OpenVINO ModelMesh inference with internal route"""

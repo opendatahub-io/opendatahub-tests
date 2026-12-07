@@ -771,10 +771,13 @@ def verify_no_failed_pods(
         container_wait_base_errors = ["InvalidImageName"]
         container_terminated_base_errors = [Resource.Status.ERROR]
 
-        # For Model Mesh, if image pulling takes longer, pod may be in CrashLoopBackOff state but recover with retries.
-        if (
-            deployment_mode := isvc.instance.metadata.annotations.get("serving.kserve.io/deploymentMode")
-        ) and deployment_mode != KServeDeploymentType.MODEL_MESH:
+        deployment_mode = isvc.instance.metadata.annotations.get("serving.kserve.io/deploymentMode")
+        # For Model Mesh, runtime containers (e.g. ovms) may exit on first start before the adapter writes their config,
+        # then recover after a container restart. Tolerate Error state to allow recovery.
+        # For non-Model Mesh deployments, treat these states as immediate failures.
+        if deployment_mode == KServeDeploymentType.MODEL_MESH:
+            container_terminated_base_errors.remove(Resource.Status.ERROR)
+        elif deployment_mode:
             container_wait_base_errors.append(Resource.Status.CRASH_LOOPBACK_OFF)
             container_terminated_base_errors.append(Resource.Status.CRASH_LOOPBACK_OFF)
 
@@ -1056,9 +1059,23 @@ def wait_for_dsc_status_ready(dsc_resource: DataScienceCluster) -> bool:
     LOGGER.info(f"Wait for DSC {dsc_resource.name} are {dsc_resource.Status.READY}.")
     if dsc_resource.status == dsc_resource.Status.READY:
         return True
-    raise ResourceNotReadyError(
-        f"DSC {dsc_resource.name} is not ready.\nCurrent status: {dsc_resource.instance.status}"
+
+    conditions = dsc_resource.instance.status.conditions
+    not_ready_conditions = [
+        condition for condition in conditions if condition.status != "True" and condition.get("reason") != "Removed"
+    ]
+    removed_components = [
+        condition.type.removesuffix("Ready") for condition in conditions if condition.get("reason") == "Removed"
+    ]
+
+    summary = "\n".join(
+        f"  {condition.type}: {condition.get('message', condition.reason)}" for condition in not_ready_conditions
     )
+    message = f"DSC {dsc_resource.name} is not ready:\n{summary}"
+    if removed_components:
+        message += f"\nRemoved components: {', '.join(removed_components)}"
+
+    raise ResourceNotReadyError(message)
 
 
 def verify_cluster_sanity(
