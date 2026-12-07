@@ -26,6 +26,7 @@ from timeout_sampler import TimeoutSampler
 
 from utilities.constants import MARIA_DB_IMAGE, TRUSTYAI_SERVICE_NAME
 from utilities.general import namespace_fs_group, validate_container_images, wait_for_pods_by_labels
+from utilities.infra import wait_for_deployment_rollout
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -319,6 +320,73 @@ def validate_trustyai_service_db_conn_failure(trustyai_service: TrustyAIService)
     )
 
 
+def _trustyai_pod_state_summary(client: DynamicClient, namespace: str, name: str) -> str:
+    """Describe the TrustyAI service pods for a failure message.
+
+    Args:
+        client: The Kubernetes dynamic client.
+        namespace: Namespace of the TrustyAI service.
+        name: Name of the TrustyAI service and its Deployment.
+
+    Returns:
+        One entry per pod with its phase and the state of each container, so an
+        image pull stall can be told apart from a crash loop.
+    """
+    pods = list(Pod.get(client=client, namespace=namespace, label_selector=f"app.kubernetes.io/instance={name}"))
+    if not pods:
+        return "no TrustyAI service pods found"
+
+    summary = []
+    for pod in pods:
+        pod_status = pod.instance.to_dict().get("status") or {}
+        containers = []
+        for container_status in pod_status.get("containerStatuses") or []:
+            state = container_status.get("state") or {}
+            state_name = next(iter(state), "unknown")
+            state_detail = state.get(state_name) or {}
+            reason = state_detail.get("reason") or state_detail.get("message") or ""
+            containers.append(
+                f"{container_status.get('name')}={state_name}"
+                f"{f'/{reason}' if reason else ''}"
+                f"(ready={container_status.get('ready')}, restarts={container_status.get('restartCount')})"
+            )
+        summary.append(f"{pod.name} phase={pod_status.get('phase')} [{' '.join(containers) or 'no containers'}]")
+    return "; ".join(summary)
+
+
+def wait_for_trustyai_service_ready(
+    client: DynamicClient,
+    namespace: str,
+    name: str,
+    timeout: int = 600,
+) -> None:
+    """Wait for the operator-created TrustyAI service Deployment to finish rolling out.
+
+    The Deployment is created asynchronously by the TrustyAI operator, so a missing
+    Deployment is retried, and replicas from a previous ReplicaSet do not count as
+    ready for the current pod template.
+
+    Args:
+        client: The Kubernetes dynamic client.
+        namespace: Namespace of the TrustyAI service.
+        name: Name of the TrustyAI service and its Deployment.
+        timeout: Seconds to wait before timing out.
+
+    Raises:
+        RuntimeError: if the rollout does not finish within `timeout`. The message
+            lists the pods' container states so the failure can be attributed
+            without cluster access.
+    """
+    deployment = Deployment(client=client, namespace=namespace, name=name)
+    try:
+        wait_for_deployment_rollout(deployment=deployment, timeout=timeout, min_replicas=1)
+    except RuntimeError as exc:
+        raise RuntimeError(
+            f"TrustyAI service {namespace}/{name} did not become ready within {timeout}s: "
+            f"{_trustyai_pod_state_summary(client=client, namespace=namespace, name=name)}"
+        ) from exc
+
+
 @contextmanager
 def create_trustyai_service(
     client: DynamicClient,
@@ -354,9 +422,8 @@ def create_trustyai_service(
         data=data,
         teardown=teardown,
     ) as trustyai_service:
-        trustyai_deployment = Deployment(client=client, namespace=namespace, name=name, wait_for_resource=True)
         if wait_for_replicas:
-            trustyai_deployment.wait_for_replicas()
+            wait_for_trustyai_service_ready(client=client, namespace=namespace, name=name)
         yield trustyai_service
 
 
