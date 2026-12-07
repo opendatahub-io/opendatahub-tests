@@ -1,8 +1,10 @@
+import os
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from typing import Any, TypedDict
 from urllib.parse import urlparse
 
+import pytest
 import requests
 import structlog
 from kubernetes.dynamic import DynamicClient
@@ -14,12 +16,12 @@ from ocp_resources.maas_model_ref import MaaSModelRef
 from ocp_resources.maas_subscription import MaaSSubscription
 from ocp_resources.namespace import Namespace
 from ocp_resources.resource import ResourceEditor
+from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.ai_gateway.models_as_a_service.maas_api_key.utils import (
     get_auth_policy_callback_url,
-    get_auth_policy_condition,
 )
 from tests.ai_gateway.models_as_a_service.maas_subscription.utils import create_maas_subscription
 from tests.ai_gateway.models_as_a_service.multitenancy.aitenant.utils import (
@@ -44,6 +46,7 @@ from utilities.resources.aitenant import AITenant
 from utilities.resources.auth_policy import AuthPolicy
 from utilities.resources.http_route import HTTPRoute
 from utilities.resources.llm_inference_service import LLMInferenceService
+from utilities.resources.maas_config import Config as MaaSConfig
 from utilities.resources.maastenantconfig import MaasTenantConfig
 from utilities.resources.route import Route
 
@@ -51,7 +54,6 @@ LOGGER = structlog.get_logger(name=__name__)
 
 MAAS_API_DEPLOYMENT_NAME = "maas-api"
 MAAS_HOST_PREFIX = "maas."
-TENANT_GATEWAY_SERVICE_SUFFIX = "-openshift-default"
 TENANT_GATEWAY_ROUTE_SUFFIX = "-route"
 GATEWAY_ACCESS_LABEL_PREFIX = "maas.opendatahub.io/gateway-access-"
 GATEWAY_HTTP_PORT = 80
@@ -61,6 +63,13 @@ AUTHORINO_TLS_BOOTSTRAP_ANNOTATION = "security.opendatahub.io/authorino-tls-boot
 TENANT_GATEWAY_MAAS_AUTH_POLICY_SUFFIX = "-maas-auth"
 SHARED_MAAS_API_SERVICE_NAME = MAAS_API_DEPLOYMENT_NAME
 TENANT_ISOLATION_MODEL_NAME = "llm-s3-tinyllama-free"
+# Two-tenant isolation: Kuadrant gateway AuthPolicy can lag on loaded clusters (tenant B after A).
+TENANT_ISOLATION_PRIMARY_GATEWAY_AUTH_TIMEOUT_SECONDS = 600
+TENANT_ISOLATION_SECONDARY_GATEWAY_AUTH_TIMEOUT_SECONDS = 600
+# After gateway AuthPolicy is enforced: shorter policy wait; subscription can lag on tenant B (Limitador/flow control).
+TENANT_ISOLATION_MAAS_AUTH_POLICY_READY_TIMEOUT_SECONDS = 180
+TENANT_ISOLATION_PRIMARY_MAAS_SUBSCRIPTION_READY_TIMEOUT_SECONDS = 300
+TENANT_ISOLATION_SECONDARY_MAAS_SUBSCRIPTION_READY_TIMEOUT_SECONDS = 300
 TENANT_MODELS_BUCKET_SECRET_NAME = "models-bucket-secret"  # pragma: allowlist secret
 TENANT_MODELS_BUCKET_SA_NAME = "models-bucket-sa"
 CROSS_TENANT_INFERENCE_REJECTED_STATUSES = frozenset({401, 403})
@@ -100,9 +109,57 @@ def ingress_domain_from_maas_host(maas_host: str) -> str:
     return maas_host.removeprefix(MAAS_HOST_PREFIX)
 
 
-def tenant_gateway_service_name(gateway_name: str) -> str:
-    """Return the OpenShift Service fronting a tenant Gateway."""
-    return f"{gateway_name}{TENANT_GATEWAY_SERVICE_SUFFIX}"
+def _tenant_gateway_service_candidate(
+    client: DynamicClient,
+    gateway_name: str,
+    gateway_namespace: str,
+) -> str | None:
+    """Name of the Service fronting a tenant Gateway, or None when none exists yet.
+
+    A Service owned by the Gateway wins, the composed
+    ``<gateway-name>-<gateway-class>`` name is accepted when it exists, and a
+    unique ``<gateway-name>-`` prefixed Service is the last resort.
+    """
+    services = list(Service.get(client=client, namespace=gateway_namespace))
+    for service in services:
+        for owner_reference in service.instance.metadata.ownerReferences or []:
+            if owner_reference.kind == "Gateway" and owner_reference.name == gateway_name:
+                return service.name
+    service_names = {service.name for service in services}
+    composed = f"{gateway_name}-{AIGATEWAY_GATEWAY_CLASS_NAME}"
+    if composed in service_names:
+        return composed
+    prefixed = sorted(name for name in service_names if name.startswith(f"{gateway_name}-"))
+    if not prefixed:
+        return None
+    assert len(prefixed) == 1, f"Ambiguous Services for Gateway '{gateway_name}': {prefixed}"
+    return prefixed[0]
+
+
+def tenant_gateway_service_name(
+    client: DynamicClient,
+    gateway_name: str,
+    gateway_namespace: str = MAAS_GATEWAY_NAMESPACE,
+) -> str:
+    """Return the name of the OpenShift Service fronting a tenant Gateway.
+
+    The Gateway API does not guarantee the controller has created the Service
+    by the time the Gateway reports Programmed, so candidates are polled for
+    a bounded window instead of asserting on a single lookup.
+    """
+    for candidate in TimeoutSampler(
+        wait_timeout=60,
+        sleep=2,
+        func=_tenant_gateway_service_candidate,
+        client=client,
+        gateway_name=gateway_name,
+        gateway_namespace=gateway_namespace,
+    ):
+        if candidate is not None:
+            return candidate
+    raise TimeoutExpiredError(
+        f"No Service fronting Gateway '{gateway_name}' appeared in namespace '{gateway_namespace}' within 60 seconds"
+    )
 
 
 def tenant_gateway_route_name(gateway_name: str) -> str:
@@ -213,13 +270,31 @@ def assert_tenant_cross_tenant_inference_rejected(
     payload: dict[str, Any],
 ) -> None:
     """Verify cross-tenant inference is rejected with 401 or 403."""
+    assert_tenant_gateway_inference_auth_denied(
+        session=session,
+        inference_url=inference_url,
+        headers=headers,
+        payload=payload,
+        scenario_label="cross-tenant inference",
+    )
+
+
+def assert_tenant_gateway_inference_auth_denied(
+    session: requests.Session,
+    inference_url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    *,
+    scenario_label: str = "tenant gateway inference",
+) -> None:
+    """Verify a governed inference POST is rejected with 401 or 403."""
     response = session.post(url=inference_url, headers=headers, json=payload, timeout=60)
     assert response.status_code in CROSS_TENANT_INFERENCE_REJECTED_STATUSES, (
         f"Expected one of {sorted(CROSS_TENANT_INFERENCE_REJECTED_STATUSES)} "
-        f"for cross-tenant inference POST {inference_url}, "
+        f"for {scenario_label} POST {inference_url}, "
         f"got {response.status_code}: {response.text[:200]}"
     )
-    LOGGER.info(f"Cross-tenant inference POST {inference_url} returned {response.status_code}")
+    LOGGER.info(f"{scenario_label} POST {inference_url} returned {response.status_code}")
 
 
 def verify_tenant_model_httproutes_for_contexts(
@@ -285,20 +360,47 @@ def gateway_access_namespace_labels(gateway_name: str) -> dict[str, str]:
     return {gateway_access_label_key(gateway_name=gateway_name): "true"}
 
 
+def admit_namespace_to_gateway(admin_client: DynamicClient, namespace: str, gateway_name: str) -> None:
+    """Label a namespace as admitted by a tenant Gateway's listeners (no undo).
+
+    Port of the source suite's ``apply_gateway_access_label``: the tenant
+    namespace itself must carry the per-gateway access label for
+    tenant-own models' HTTPRoutes to be admitted by the tenant Gateway —
+    the listeners select on the per-gateway label, not the generic one
+    maas-controller stamps on tenant namespaces. The label is not removed
+    on exit: the namespace is torn down with its tenant.
+    """
+    namespace_obj = Namespace(client=admin_client, name=namespace, ensure_exists=True)
+    assert namespace_obj.exists, f"namespace '{namespace}' not found"
+    ResourceEditor(
+        patches={namespace_obj: {"metadata": {"labels": gateway_access_namespace_labels(gateway_name=gateway_name)}}}
+    ).update()
+
+
 def tenant_gateway_hostname(gateway_name: str, maas_host: str) -> str:
     """Return the external hostname routed to a tenant Gateway."""
     ingress_domain = ingress_domain_from_maas_host(maas_host=maas_host)
     return f"{gateway_name}.{ingress_domain}"
 
 
+def isolation_gateway_https_only_listeners() -> bool:
+    """When true, bootstrap Gateways expose HTTPS only (workaround for RHOAIENG-84569)."""
+    return os.environ.get("E2E_ISOLATION_GATEWAY_HTTPS_ONLY", "").lower() in ("1", "true", "yes")
+
+
 def isolation_bootstrap_gateway_body(
     gateway_name: str,
     gateway_namespace: str,
+    *,
+    https_only: bool | None = None,
 ) -> dict[str, Any]:
     """Build a tenant Gateway that accepts labeled maas-api HTTPRoutes on HTTP and HTTPS.
 
     External hostnames are configured on the OpenShift Route, not on the Gateway listener.
+    Set ``E2E_ISOLATION_GATEWAY_HTTPS_ONLY=true`` to omit the plaintext HTTP listener (84569).
     """
+    if https_only is None:
+        https_only = isolation_gateway_https_only_listeners()
     gateway_access_label = gateway_access_label_key(gateway_name=gateway_name)
     allowed_routes = {
         "namespaces": {
@@ -310,6 +412,31 @@ def isolation_bootstrap_gateway_body(
             },
         },
     }
+    https_listener = {
+        "name": "https",
+        "port": GATEWAY_HTTPS_PORT,
+        "protocol": "HTTPS",
+        "allowedRoutes": allowed_routes,
+        "tls": {
+            "mode": "Terminate",
+            "certificateRefs": [
+                {
+                    "group": "",
+                    "kind": "Secret",
+                    "name": GATEWAY_TLS_CERTIFICATE_SECRET_NAME,
+                },
+            ],
+        },
+    }
+    listeners: list[dict[str, Any]] = []
+    if not https_only:
+        listeners.append({
+            "name": "http",
+            "port": GATEWAY_HTTP_PORT,
+            "protocol": "HTTP",
+            "allowedRoutes": allowed_routes,
+        })
+    listeners.append(https_listener)
     return {
         "apiVersion": "gateway.networking.k8s.io/v1",
         "kind": "Gateway",
@@ -322,30 +449,7 @@ def isolation_bootstrap_gateway_body(
         },
         "spec": {
             "gatewayClassName": AIGATEWAY_GATEWAY_CLASS_NAME,
-            "listeners": [
-                {
-                    "name": "http",
-                    "port": GATEWAY_HTTP_PORT,
-                    "protocol": "HTTP",
-                    "allowedRoutes": allowed_routes,
-                },
-                {
-                    "name": "https",
-                    "port": GATEWAY_HTTPS_PORT,
-                    "protocol": "HTTPS",
-                    "allowedRoutes": allowed_routes,
-                    "tls": {
-                        "mode": "Terminate",
-                        "certificateRefs": [
-                            {
-                                "group": "",
-                                "kind": "Secret",
-                                "name": GATEWAY_TLS_CERTIFICATE_SECRET_NAME,
-                            },
-                        ],
-                    },
-                },
-            ],
+            "listeners": listeners,
         },
     }
 
@@ -421,19 +525,31 @@ def tenant_gateway_external_route(
     teardown: bool,
     gateway_namespace: str = MAAS_GATEWAY_NAMESPACE,
 ) -> Generator[Route, Any, Any]:
-    """Expose a tenant Gateway externally via an edge-terminated OpenShift Route to HTTP port 80."""
+    """Expose a tenant Gateway externally via an OpenShift Route aligned with listener mode."""
     route_host = tenant_gateway_hostname(gateway_name=gateway_name, maas_host=maas_host)
+    if isolation_gateway_https_only_listeners():
+        route_port = GATEWAY_HTTPS_PORT
+        route_tls = {"termination": "passthrough"}
+    else:
+        route_port = GATEWAY_HTTP_PORT
+        route_tls = {
+            "termination": "edge",
+            "insecureEdgeTerminationPolicy": "Redirect",
+        }
     with Route(
         client=admin_client,
         name=tenant_gateway_route_name(gateway_name=gateway_name),
         namespace=gateway_namespace,
         host=route_host,
-        to={"kind": "Service", "name": tenant_gateway_service_name(gateway_name=gateway_name), "weight": 100},
-        port={"targetPort": GATEWAY_HTTP_PORT},
-        tls={
-            "termination": "edge",
-            "insecureEdgeTerminationPolicy": "Redirect",
+        to={
+            "kind": "Service",
+            "name": tenant_gateway_service_name(
+                client=admin_client, gateway_name=gateway_name, gateway_namespace=gateway_namespace
+            ),
+            "weight": 100,
         },
+        port={"targetPort": route_port},
+        tls=route_tls,
         teardown=teardown,
         wait_for_resource=True,
     ) as route:
@@ -555,6 +671,64 @@ def tenant_gateway_maas_auth_policy_name(gateway_name: str) -> str:
     return f"{gateway_name}{TENANT_GATEWAY_MAAS_AUTH_POLICY_SUFFIX}"
 
 
+def _auth_policy_status_conditions(status: object) -> list[object]:
+    """Return Kuadrant AuthPolicy status.conditions from dict or attribute-backed status."""
+    if isinstance(status, dict):
+        raw_conditions = status.get("conditions") or []
+    else:
+        raw_conditions = getattr(status, "conditions", None) or []
+    return raw_conditions if isinstance(raw_conditions, list) else []
+
+
+def _kuadrant_condition_fields(condition: object) -> tuple[Any, Any]:
+    """Return (type, status) from a dict or attribute-backed condition entry."""
+    if isinstance(condition, dict):
+        return condition.get("type"), condition.get("status")
+    return getattr(condition, "type", None), getattr(condition, "status", None)
+
+
+def _auth_policy_generation_synced(*, auth_policy: AuthPolicy) -> bool:
+    """True when Kuadrant has applied the current AuthPolicy spec (status.observedGeneration == metadata.generation)."""
+    auth_policy.get()
+    metadata = auth_policy.instance.metadata
+    status = auth_policy.instance.status or {}
+    if isinstance(metadata, dict):
+        generation = metadata.get("generation")
+    else:
+        generation = getattr(metadata, "generation", None)
+    if isinstance(status, dict):
+        observed_generation = status.get("observedGeneration")
+    else:
+        observed_generation = getattr(status, "observedGeneration", None)
+    return generation is not None and observed_generation is not None and int(observed_generation) == int(generation)
+
+
+def _gateway_auth_policy_reconciled(
+    *,
+    admin_client: DynamicClient,
+    policy_name: str,
+    namespace: str,
+) -> bool:
+    """Match maas-controller gatewayAuthPolicyReady: Accepted, Enforced, and observedGeneration caught up."""
+    auth_policy = AuthPolicy(client=admin_client, name=policy_name, namespace=namespace)
+    if not auth_policy.exists:
+        return False
+    auth_policy.get()
+    if not _auth_policy_generation_synced(auth_policy=auth_policy):
+        return False
+    status = auth_policy.instance.status or {}
+    conditions = _auth_policy_status_conditions(status=status)
+    accepted = False
+    enforced = False
+    for condition in conditions:
+        condition_type, condition_status = _kuadrant_condition_fields(condition=condition)
+        if condition_type == "Accepted" and condition_status == "True":
+            accepted = True
+        if condition_type == "Enforced" and condition_status == "True":
+            enforced = True
+    return accepted and enforced
+
+
 def maas_api_service_host_for_aitenant(aitenant_name: str, api_namespace: str) -> str:
     """Return the in-cluster Service hostname for a per-tenant maas-api Deployment."""
     deployment_name = maas_api_deployment_name_for_aitenant(aitenant_name=aitenant_name)
@@ -572,7 +746,7 @@ def wait_for_tenant_gateway_maas_auth_policy(
     gateway_namespace: str,
     timeout: int = 300,
 ) -> AuthPolicy:
-    """Poll until the MaaS gateway AuthPolicy for a tenant Gateway exists and is Accepted."""
+    """Poll until the per-tenant Kuadrant AuthPolicy matches maas-controller gateway readiness."""
     policy_name = tenant_gateway_maas_auth_policy_name(gateway_name=gateway_name)
     auth_policy = AuthPolicy(
         client=admin_client,
@@ -588,23 +762,26 @@ def wait_for_tenant_gateway_maas_auth_policy(
         ):
             if not auth_policy.exists:
                 continue
-            accepted_condition = get_auth_policy_condition(
+            if _gateway_auth_policy_reconciled(
                 admin_client=admin_client,
                 policy_name=policy_name,
                 namespace=gateway_namespace,
-                condition_type="Accepted",
-            )
-            if accepted_condition is not None and accepted_condition.get("status") == "True":
+            ):
                 LOGGER.info(
-                    f"AuthPolicy '{gateway_namespace}/{policy_name}' is Accepted after MaaSAuthPolicy reconciliation"
+                    f"AuthPolicy '{gateway_namespace}/{policy_name}' is Accepted, Enforced, "
+                    f"and observedGeneration matches generation"
                 )
                 return auth_policy
     except TimeoutExpiredError as error:
         raise AssertionError(
-            f"Timed out waiting for AuthPolicy '{gateway_namespace}/{policy_name}' to become Accepted. "
-            f"Ensure a MaaSAuthPolicy exists in the tenant namespace to trigger gateway reconciliation."
+            f"Timed out after {timeout}s waiting for AuthPolicy '{gateway_namespace}/{policy_name}' "
+            f"to become Accepted and Enforced with observedGeneration == generation. "
+            f"Ensure a MaaSAuthPolicy exists in the tenant namespace to trigger gateway reconciliation.\n"
+            f"{_gateway_maas_auth_policy_status_snapshot(admin_client, gateway_name, gateway_namespace)}"
         ) from error
-    raise AssertionError(f"AuthPolicy '{gateway_namespace}/{policy_name}' did not become Accepted")
+    raise AssertionError(
+        f"AuthPolicy '{gateway_namespace}/{policy_name}' did not reach Accepted, Enforced, and generation sync"
+    )
 
 
 def verify_tenant_gateway_auth_policy_callback_url(
@@ -613,14 +790,25 @@ def verify_tenant_gateway_auth_policy_callback_url(
     gateway_namespace: str,
     aitenant_name: str,
     api_namespace: str,
+    tenant_namespace_name: str | None = None,
 ) -> str:
     """Assert the tenant Gateway MaaS AuthPolicy callback targets the per-tenant maas-api Service."""
     policy_name = tenant_gateway_maas_auth_policy_name(gateway_name=gateway_name)
+    resolved_api_namespace = api_namespace
+    if tenant_namespace_name is not None:
+        bootstrapped_tenant_config = wait_for_bootstrapped_tenant_deployments_available(
+            admin_client=admin_client,
+            tenant_namespace_name=tenant_namespace_name,
+        )
+        resolved_api_namespace = maas_api_infra_namespace_from_bootstrapped_tenant(
+            bootstrapped_tenant_config=bootstrapped_tenant_config,
+            fallback_api_namespace=api_namespace,
+        )
     expected_host = maas_api_service_host_for_aitenant(
         aitenant_name=aitenant_name,
-        api_namespace=api_namespace,
+        api_namespace=resolved_api_namespace,
     )
-    shared_host = shared_maas_api_service_host(api_namespace=api_namespace)
+    shared_host = shared_maas_api_service_host(api_namespace=resolved_api_namespace)
 
     wait_for_tenant_gateway_maas_auth_policy(
         admin_client=admin_client,
@@ -687,6 +875,18 @@ def wait_for_bootstrapped_tenant_deployments_available(
     return bootstrapped_tenant_config
 
 
+def maas_api_infra_namespace_from_bootstrapped_tenant(
+    bootstrapped_tenant_config: MaasTenantConfig,
+    fallback_api_namespace: str,
+) -> str:
+    """Return per-tenant maas-api namespace from MaasTenantConfig status when the controller sets it."""
+    status = bootstrapped_tenant_config.instance.status
+    infra_namespace = getattr(status, "infraNamespace", None)
+    if infra_namespace:
+        return str(infra_namespace)
+    return fallback_api_namespace
+
+
 def verify_maas_api_deployment_for_aitenant(
     admin_client: DynamicClient,
     api_namespace: str,
@@ -694,20 +894,24 @@ def verify_maas_api_deployment_for_aitenant(
     tenant_namespace_name: str,
 ) -> None:
     """Assert the per-tenant maas-api Deployment is Available in the maas-api namespace."""
-    wait_for_bootstrapped_tenant_deployments_available(
+    bootstrapped_tenant_config = wait_for_bootstrapped_tenant_deployments_available(
         admin_client=admin_client,
         tenant_namespace_name=tenant_namespace_name,
+    )
+    resolved_api_namespace = maas_api_infra_namespace_from_bootstrapped_tenant(
+        bootstrapped_tenant_config=bootstrapped_tenant_config,
+        fallback_api_namespace=api_namespace,
     )
     deployment_name = maas_api_deployment_name_for_aitenant(aitenant_name=aitenant_name)
     maas_api_deployment = Deployment(
         client=admin_client,
         name=deployment_name,
-        namespace=api_namespace,
+        namespace=resolved_api_namespace,
         ensure_exists=True,
     )
-    assert maas_api_deployment.exists, f"Deployment/{deployment_name} not found in namespace '{api_namespace}'"
+    assert maas_api_deployment.exists, f"Deployment/{deployment_name} not found in namespace '{resolved_api_namespace}'"
     maas_api_deployment.wait_for_condition(condition="Available", status="True", timeout=300)
-    LOGGER.info(f"Deployment/{deployment_name} is Available in maas-api namespace '{api_namespace}'")
+    LOGGER.info(f"Deployment/{deployment_name} is Available in maas-api namespace '{resolved_api_namespace}'")
 
 
 def get_maas_api_httproute(
@@ -820,6 +1024,29 @@ def patch_llmisvc_with_tenant_gateway_router(
         yield
 
 
+def s3_secret_config_for_storage_uri(
+    storage_uri: str,
+    *,
+    aws_s3_bucket: str,
+    aws_s3_region: str,
+    aws_s3_endpoint: str,
+) -> tuple[str, str, str]:
+    """Align KServe S3 secret region/endpoint with the bucket named in ``storage_uri``.
+
+    CI model URIs under ``ods-ci-wisdom`` live in ``us-east-2``; pytest flags often pass
+    ``us-east-1`` for unrelated buckets. Using the wrong region yields S3 HeadBucket 301 and
+    a CrashLooping storage-initializer.
+    """
+    bucket_in_uri = urlparse(url=storage_uri).netloc
+    if bucket_in_uri == ModelStorage.S3.ODS_CI_WISDOM_BUCKET:
+        return (
+            ModelStorage.S3.ODS_CI_WISDOM_BUCKET,
+            ModelStorage.S3.ODS_CI_WISDOM_REGION,
+            ModelStorage.S3.ODS_CI_WISDOM_ENDPOINT,
+        )
+    return aws_s3_bucket, aws_s3_region, aws_s3_endpoint
+
+
 @contextmanager
 def provision_tenant_model(
     admin_client: DynamicClient,
@@ -832,52 +1059,64 @@ def provision_tenant_model(
     aws_s3_region: str,
     aws_s3_bucket: str,
     aws_s3_endpoint: str,
+    storage_uri: str = ModelStorage.S3.TINYLLAMA,
     teardown: bool = True,
     llm_ready_timeout: int = 900,
     httproute_timeout: int = 300,
     spec_tenant_ref: str | None = None,
 ) -> Generator[MaaSModelRef, Any, Any]:
-    """Provision a tenant-local TinyLlama model whose HTTPRoute attaches to the tenant Gateway."""
+    """Provision a tenant-local model whose HTTPRoute attaches to the tenant Gateway."""
     label_namespace_gateway_access(
         admin_client=admin_client,
         namespace_name=tenant_namespace_name,
         gateway_name=gateway_name,
     )
+    service_account: str | None = TENANT_MODELS_BUCKET_SA_NAME
     with ExitStack() as stack:
-        stack.enter_context(
-            cm=s3_endpoint_secret(
-                client=admin_client,
-                name=TENANT_MODELS_BUCKET_SECRET_NAME,
-                namespace=tenant_namespace_name,
-                aws_access_key=aws_access_key,
-                aws_secret_access_key=aws_secret_access_key,
-                aws_s3_region=aws_s3_region,
+        if storage_uri.startswith("s3://"):
+            secret_bucket, secret_region, secret_endpoint = s3_secret_config_for_storage_uri(
+                storage_uri=storage_uri,
                 aws_s3_bucket=aws_s3_bucket,
+                aws_s3_region=aws_s3_region,
                 aws_s3_endpoint=aws_s3_endpoint,
-                teardown=teardown,
             )
-        )
-        stack.enter_context(
-            cm=ServiceAccount(
-                client=admin_client,
-                namespace=tenant_namespace_name,
-                name=TENANT_MODELS_BUCKET_SA_NAME,
-                secrets=[{"name": TENANT_MODELS_BUCKET_SECRET_NAME}],
-                teardown=teardown,
+            stack.enter_context(
+                cm=s3_endpoint_secret(
+                    client=admin_client,
+                    name=TENANT_MODELS_BUCKET_SECRET_NAME,
+                    namespace=tenant_namespace_name,
+                    aws_access_key=aws_access_key,
+                    aws_secret_access_key=aws_secret_access_key,
+                    aws_s3_region=secret_region,
+                    aws_s3_bucket=secret_bucket,
+                    aws_s3_endpoint=secret_endpoint,
+                    teardown=teardown,
+                )
             )
-        )
+            stack.enter_context(
+                cm=ServiceAccount(
+                    client=admin_client,
+                    namespace=tenant_namespace_name,
+                    name=TENANT_MODELS_BUCKET_SA_NAME,
+                    secrets=[{"name": TENANT_MODELS_BUCKET_SECRET_NAME}],
+                    teardown=teardown,
+                )
+            )
+        else:
+            service_account = None
+
         llm_service = stack.enter_context(
             cm=create_llmisvc(
                 client=admin_client,
                 name=model_name,
                 namespace=tenant_namespace_name,
-                storage_uri=ModelStorage.S3.TINYLLAMA,
+                storage_uri=storage_uri,
                 container_image=SharedImages.VLLM_CPU,
                 container_resources={
                     "limits": {"cpu": "2", "memory": "12Gi"},
                     "requests": {"cpu": "1", "memory": "8Gi"},
                 },
-                service_account=TENANT_MODELS_BUCKET_SA_NAME,
+                service_account=service_account,
                 wait=False,
                 timeout=llm_ready_timeout,
                 teardown=teardown,
@@ -931,6 +1170,169 @@ def provision_tenant_model(
         yield maas_model
 
 
+def _format_status_conditions(conditions: Any) -> str:
+    if not conditions:
+        return "(no status.conditions)"
+    lines: list[str] = []
+    for condition in conditions:
+        if isinstance(condition, dict):
+            cond_type = condition.get("type")
+            status = condition.get("status")
+            reason = condition.get("reason")
+            message = condition.get("message")
+        else:
+            cond_type = getattr(condition, "type", None)
+            status = getattr(condition, "status", None)
+            reason = getattr(condition, "reason", None)
+            message = getattr(condition, "message", None)
+        lines.append(f"  - type={cond_type} status={status} reason={reason} message={message!r}")
+    return "\n".join(lines)
+
+
+def _maas_auth_policy_status_snapshot(auth_policy: MaaSAuthPolicy) -> str:
+    if not auth_policy.exists:
+        auth_policy.get()
+    if not auth_policy.exists:
+        return f"MaaSAuthPolicy '{auth_policy.namespace}/{auth_policy.name}': not found"
+    auth_policy.get()
+    metadata = auth_policy.instance.metadata
+    status = auth_policy.instance.status
+    generation = getattr(metadata, "generation", None)
+    observed_generation = getattr(status, "observedGeneration", None) if status is not None else None
+    phase = getattr(status, "phase", None) if status is not None else None
+    conditions = getattr(status, "conditions", None) if status is not None else None
+    return (
+        f"MaaSAuthPolicy '{auth_policy.namespace}/{auth_policy.name}': "
+        f"metadata.generation={generation} status.observedGeneration={observed_generation} "
+        f"status.phase={phase}\n"
+        f"MaaSAuthPolicy conditions:\n{_format_status_conditions(conditions)}"
+    )
+
+
+def _gateway_maas_auth_policy_status_snapshot(
+    admin_client: DynamicClient,
+    gateway_name: str,
+    gateway_namespace: str,
+) -> str:
+    policy_name = tenant_gateway_maas_auth_policy_name(gateway_name=gateway_name)
+    gateway_policy = AuthPolicy(
+        client=admin_client,
+        name=policy_name,
+        namespace=gateway_namespace,
+    )
+    if not gateway_policy.exists:
+        try:
+            gateway_policy.get()
+        except NotFoundError, ResourceNotFoundError:
+            return (
+                f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found "
+                "(maas-controller may not have created it yet)"
+            )
+    if not gateway_policy.exists:
+        return f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found"
+    gateway_policy.get()
+    metadata = gateway_policy.instance.metadata or {}
+    status = gateway_policy.instance.status or {}
+    if not isinstance(metadata, dict):
+        generation = getattr(metadata, "generation", None)
+    else:
+        generation = metadata.get("generation")
+    if not isinstance(status, dict):
+        observed_generation = getattr(status, "observedGeneration", None)
+        conditions = getattr(status, "conditions", None)
+    else:
+        observed_generation = status.get("observedGeneration")
+        conditions = status.get("conditions")
+    return (
+        f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': "
+        f"metadata.generation={generation} status.observedGeneration={observed_generation}\n"
+        f"Gateway AuthPolicy conditions:\n{_format_status_conditions(conditions)}"
+    )
+
+
+def _maas_subscription_status_snapshot(subscription: MaaSSubscription) -> str:
+    if not subscription.exists:
+        subscription.get()
+    if not subscription.exists:
+        return f"MaaSSubscription '{subscription.namespace}/{subscription.name}': not found"
+    subscription.get()
+    metadata = subscription.instance.metadata
+    status = subscription.instance.status
+    generation = getattr(metadata, "generation", None)
+    observed_generation = getattr(status, "observedGeneration", None) if status is not None else None
+    phase = getattr(status, "phase", None) if status is not None else None
+    conditions = getattr(status, "conditions", None) if status is not None else None
+    return (
+        f"MaaSSubscription '{subscription.namespace}/{subscription.name}': "
+        f"metadata.generation={generation} status.observedGeneration={observed_generation} "
+        f"status.phase={phase}\n"
+        f"MaaSSubscription conditions:\n{_format_status_conditions(conditions)}"
+    )
+
+
+def format_tenant_governance_ready_timeout_message(
+    admin_client: DynamicClient,
+    *,
+    resource_kind: str,
+    resource_namespace: str,
+    resource_name: str,
+    ready_timeout: int,
+    gateway_name: str | None = None,
+    gateway_namespace: str | None = None,
+    maas_auth_policy: MaaSAuthPolicy | None = None,
+    maas_subscription: MaaSSubscription | None = None,
+) -> str:
+    """Build an assertion message when MaaSAuthPolicy or MaaSSubscription Ready times out."""
+    parts = [
+        (
+            f"Timed out after {ready_timeout}s waiting for {resource_kind}/{resource_namespace}/{resource_name} "
+            f"condition Ready=True."
+        ),
+    ]
+    if maas_subscription is not None:
+        parts.append(_maas_subscription_status_snapshot(maas_subscription))
+    if maas_auth_policy is not None:
+        parts.append(_maas_auth_policy_status_snapshot(maas_auth_policy))
+    if gateway_name and gateway_namespace:
+        parts.append(
+            _gateway_maas_auth_policy_status_snapshot(
+                admin_client=admin_client,
+                gateway_name=gateway_name,
+                gateway_namespace=gateway_namespace,
+            )
+        )
+    return "\n".join(parts)
+
+
+def _wait_for_maas_resource_ready(
+    *,
+    resource: MaaSAuthPolicy | MaaSSubscription,
+    admin_client: DynamicClient,
+    resource_kind: str,
+    ready_timeout: int,
+    gateway_name: str | None = None,
+    gateway_namespace: str | None = None,
+    maas_auth_policy: MaaSAuthPolicy | None = None,
+) -> None:
+    try:
+        resource.wait_for_condition(condition="Ready", status="True", timeout=ready_timeout)
+    except TimeoutExpiredError as error:
+        maas_subscription = resource if resource_kind == "MaaSSubscription" else None
+        raise AssertionError(
+            format_tenant_governance_ready_timeout_message(
+                admin_client=admin_client,
+                resource_kind=resource_kind,
+                resource_namespace=resource.namespace,
+                resource_name=resource.name,
+                ready_timeout=ready_timeout,
+                gateway_name=gateway_name,
+                gateway_namespace=gateway_namespace,
+                maas_auth_policy=maas_auth_policy,
+                maas_subscription=maas_subscription,
+            )
+        ) from error
+
+
 @contextmanager
 def make_tenant_model_accessible(
     admin_client: DynamicClient,
@@ -941,13 +1343,27 @@ def make_tenant_model_accessible(
     subscription_name: str,
     owner_group_name: str,
     free_group_name: str,
+    gateway_name: str | None = None,
+    gateway_namespace: str | None = None,
     tokens_per_minute: int = 1000,
     window: str = "1m",
     priority: int = 0,
     teardown: bool = True,
     ready_timeout: int = 300,
+    gateway_auth_timeout: int | None = None,
+    maas_auth_ready_timeout: int | None = None,
+    maas_subscription_ready_timeout: int | None = None,
+    maas_cr_ready_timeout: int | None = None,
 ) -> Generator[MaaSSubscription, Any, Any]:
     """Create tenant MaaSAuthPolicy then MaaSSubscription for a tenant-local model (dev order)."""
+    resolved_gateway_auth_timeout = gateway_auth_timeout if gateway_auth_timeout is not None else ready_timeout
+    fallback_maas_ready = maas_cr_ready_timeout if maas_cr_ready_timeout is not None else ready_timeout
+    resolved_maas_auth_ready_timeout = (
+        maas_auth_ready_timeout if maas_auth_ready_timeout is not None else fallback_maas_ready
+    )
+    resolved_maas_subscription_ready_timeout = (
+        maas_subscription_ready_timeout if maas_subscription_ready_timeout is not None else fallback_maas_ready
+    )
     with ExitStack() as stack:
         auth_policy = stack.enter_context(
             cm=MaaSAuthPolicy(
@@ -965,7 +1381,22 @@ def make_tenant_model_accessible(
                 wait_for_resource=True,
             )
         )
-        auth_policy.wait_for_condition(condition="Ready", status="True", timeout=ready_timeout)
+        if gateway_name and gateway_namespace:
+            wait_for_tenant_gateway_maas_auth_policy(
+                admin_client=admin_client,
+                gateway_name=gateway_name,
+                gateway_namespace=gateway_namespace,
+                timeout=resolved_gateway_auth_timeout,
+            )
+        _wait_for_maas_resource_ready(
+            resource=auth_policy,
+            admin_client=admin_client,
+            resource_kind="MaaSAuthPolicy",
+            ready_timeout=resolved_maas_auth_ready_timeout,
+            gateway_name=gateway_name,
+            gateway_namespace=gateway_namespace,
+            maas_auth_policy=auth_policy,
+        )
         subscription = stack.enter_context(
             cm=create_maas_subscription(
                 admin_client=admin_client,
@@ -981,7 +1412,15 @@ def make_tenant_model_accessible(
                 wait_for_resource=True,
             )
         )
-        subscription.wait_for_condition(condition="Ready", status="True", timeout=ready_timeout)
+        _wait_for_maas_resource_ready(
+            resource=subscription,
+            admin_client=admin_client,
+            resource_kind="MaaSSubscription",
+            ready_timeout=resolved_maas_subscription_ready_timeout,
+            gateway_name=gateway_name,
+            gateway_namespace=gateway_namespace,
+            maas_auth_policy=auth_policy,
+        )
         LOGGER.info(
             f"Tenant governance Ready in '{tenant_namespace_name}': "
             f"policy={auth_policy_name}, subscription={subscription_name}"
@@ -1049,10 +1488,14 @@ def verify_maas_api_httproute_attached_to_gateway(
 
     Also assert the route attaches to the tenant Gateway via parentRefs.
     """
-    wait_for_bootstrapped_tenant_deployments_available(
+    bootstrapped_tenant_config = wait_for_bootstrapped_tenant_deployments_available(
         admin_client=admin_client,
         tenant_namespace_name=tenant_namespace_name,
         timeout=timeout,
+    )
+    resolved_api_namespace = maas_api_infra_namespace_from_bootstrapped_tenant(
+        bootstrapped_tenant_config=bootstrapped_tenant_config,
+        fallback_api_namespace=api_namespace,
     )
     route_name = maas_api_route_name_for_aitenant(
         aitenant_name=aitenant_name,
@@ -1060,7 +1503,7 @@ def verify_maas_api_httproute_attached_to_gateway(
     maas_api_route = wait_for_maas_api_httproute(
         admin_client=admin_client,
         route_name=route_name,
-        route_namespace=api_namespace,
+        route_namespace=resolved_api_namespace,
         timeout=timeout,
     )
     assert httproute_references_gateway(
@@ -1068,17 +1511,204 @@ def verify_maas_api_httproute_attached_to_gateway(
         gateway_name=gateway_name,
         gateway_namespace=gateway_namespace,
     ), (
-        f"HTTPRoute/{route_name} in '{api_namespace}' should reference "
+        f"HTTPRoute/{route_name} in '{resolved_api_namespace}' should reference "
         f"Gateway '{gateway_namespace}/{gateway_name}' in parentRefs"
     )
     wait_for_httproute_accepted_on_gateway(
         admin_client=admin_client,
         route_name=route_name,
-        route_namespace=api_namespace,
+        route_namespace=resolved_api_namespace,
         gateway_name=gateway_name,
         gateway_namespace=gateway_namespace,
         timeout=timeout,
     )
     LOGGER.info(
-        f"HTTPRoute/{route_name} in '{api_namespace}' is attached to Gateway '{gateway_namespace}/{gateway_name}'"
+        f"HTTPRoute/{route_name} in '{resolved_api_namespace}' is attached to "
+        f"Gateway '{gateway_namespace}/{gateway_name}'"
+    )
+
+
+# MaaS Config TenantsHealthy aggregation (RHOAIENG-98881)
+
+MAAS_CONFIG_DEFAULT_NAME = "default"
+TENANTS_HEALTHY_CONDITION_TYPE = "TenantsHealthy"
+TENANTS_HEALTHY_REASON_ALL_TENANTS = "AllTenantsHealthy"
+TENANTS_HEALTHY_ALL_TENANTS_REASONS = frozenset({TENANTS_HEALTHY_REASON_ALL_TENANTS})
+TENANTS_UNHEALTHY_REASONS = frozenset({"TenantsDegraded", "TenantsBlocked"})
+
+TENANTS_HEALTHY_CONDITION_WAIT_TIMEOUT_SECONDS = 120
+TENANTS_HEALTHY_AGGREGATION_WAIT_TIMEOUT_SECONDS = 300
+TENANTS_HEALTHY_POLL_SECONDS = 5
+
+
+class MaasConfigConditionSnapshot:
+    """Observed MaaS Config status condition fields."""
+
+    def __init__(self, status: str, reason: str, message: str) -> None:
+        self.status = status
+        self.reason = reason
+        self.message = message
+
+
+def refresh_maas_config(maas_config: MaaSConfig) -> MaaSConfig:
+    """Return a MaaS Config handle with a freshly loaded instance."""
+    return MaaSConfig(
+        client=maas_config.client,
+        name=maas_config.name,
+        wait_for_resource=False,
+    )
+
+
+def read_maas_config_status_condition(
+    maas_config: MaaSConfig,
+    condition_type: str,
+) -> MaasConfigConditionSnapshot | None:
+    """Return the status, reason, and message for a Config status condition when present."""
+    refreshed_config = refresh_maas_config(maas_config=maas_config)
+    status = refreshed_config.instance.status
+    if status is None:
+        return None
+    conditions = getattr(status, "conditions", None) or []
+    for condition in conditions:
+        if getattr(condition, "type", None) == condition_type:
+            condition_status = getattr(condition, "status", None) or ""
+            condition_reason = getattr(condition, "reason", None) or ""
+            condition_message = getattr(condition, "message", None) or ""
+            return MaasConfigConditionSnapshot(
+                status=str(condition_status),
+                reason=str(condition_reason),
+                message=str(condition_message),
+            )
+    return None
+
+
+def maas_config_tenants_healthy_matches(
+    maas_config: MaaSConfig,
+    expected_status: str,
+    expected_reasons: frozenset[str],
+    message_must_contain: str | None = None,
+) -> bool:
+    """Return True when Config/default TenantsHealthy matches the expected status and reason."""
+    snapshot = read_maas_config_status_condition(
+        maas_config=maas_config,
+        condition_type=TENANTS_HEALTHY_CONDITION_TYPE,
+    )
+    if snapshot is None:
+        return False
+    if snapshot.status != expected_status:
+        return False
+    if snapshot.reason not in expected_reasons:
+        return False
+    return message_must_contain is None or message_must_contain in snapshot.message
+
+
+def wait_for_maas_config_tenants_healthy_condition_present(
+    maas_config: MaaSConfig,
+    wait_timeout: int = TENANTS_HEALTHY_CONDITION_WAIT_TIMEOUT_SECONDS,
+    sleep: int = TENANTS_HEALTHY_POLL_SECONDS,
+) -> MaasConfigConditionSnapshot:
+    """Wait until maas-controller writes TenantsHealthy on Config/default."""
+    try:
+        for snapshot in TimeoutSampler(
+            wait_timeout=wait_timeout,
+            sleep=sleep,
+            func=lambda: read_maas_config_status_condition(
+                maas_config=maas_config,
+                condition_type=TENANTS_HEALTHY_CONDITION_TYPE,
+            ),
+        ):
+            if snapshot is not None:
+                LOGGER.info(
+                    f"MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} TenantsHealthy present: "
+                    f"status={snapshot.status} reason={snapshot.reason}"
+                )
+                return snapshot
+    except TimeoutExpiredError:
+        pytest.fail(
+            f"MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} never reported TenantsHealthy within {wait_timeout}s — "
+            "upgrade maas-controller or verify tenant health aggregation is enabled"
+        )
+    pytest.fail(f"MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} TenantsHealthy condition not found")
+
+
+def wait_for_maas_config_tenants_healthy(
+    maas_config: MaaSConfig,
+    expected_status: str,
+    expected_reasons: frozenset[str],
+    message_must_contain: str | None = None,
+    wait_timeout: int = TENANTS_HEALTHY_AGGREGATION_WAIT_TIMEOUT_SECONDS,
+    sleep: int = TENANTS_HEALTHY_POLL_SECONDS,
+) -> MaasConfigConditionSnapshot:
+    """Wait until Config/default TenantsHealthy matches the expected aggregation outcome."""
+    last_snapshot: MaasConfigConditionSnapshot | None = None
+    try:
+        for matched in TimeoutSampler(
+            wait_timeout=wait_timeout,
+            sleep=sleep,
+            func=lambda: maas_config_tenants_healthy_matches(
+                maas_config=maas_config,
+                expected_status=expected_status,
+                expected_reasons=expected_reasons,
+                message_must_contain=message_must_contain,
+            ),
+        ):
+            if matched:
+                snapshot = read_maas_config_status_condition(
+                    maas_config=maas_config,
+                    condition_type=TENANTS_HEALTHY_CONDITION_TYPE,
+                )
+                assert snapshot is not None
+                LOGGER.info(
+                    f"MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} TenantsHealthy reached "
+                    f"status={snapshot.status} reason={snapshot.reason}"
+                )
+                return snapshot
+            last_snapshot = read_maas_config_status_condition(
+                maas_config=maas_config,
+                condition_type=TENANTS_HEALTHY_CONDITION_TYPE,
+            )
+    except TimeoutExpiredError:
+        last_status = last_snapshot.status if last_snapshot else "missing"
+        last_reason = last_snapshot.reason if last_snapshot else "missing"
+        last_message = last_snapshot.message if last_snapshot else ""
+        pytest.fail(
+            f"Timed out waiting for MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} TenantsHealthy "
+            f"status={expected_status} reason in {sorted(expected_reasons)} within {wait_timeout}s; "
+            f"last status={last_status} reason={last_reason} message={last_message!r}"
+        )
+    pytest.fail(
+        f"MaaS Config/{MAAS_CONFIG_DEFAULT_NAME} TenantsHealthy did not reach "
+        f"status={expected_status} reason in {sorted(expected_reasons)}"
+    )
+
+
+def wait_for_maas_config_all_tenants_healthy(
+    maas_config: MaaSConfig,
+    wait_timeout: int = TENANTS_HEALTHY_AGGREGATION_WAIT_TIMEOUT_SECONDS,
+    sleep: int = TENANTS_HEALTHY_POLL_SECONDS,
+) -> MaasConfigConditionSnapshot:
+    """Wait until Config/default reports TenantsHealthy=True with reason AllTenantsHealthy."""
+    return wait_for_maas_config_tenants_healthy(
+        maas_config=maas_config,
+        expected_status="True",
+        expected_reasons=TENANTS_HEALTHY_ALL_TENANTS_REASONS,
+        wait_timeout=wait_timeout,
+        sleep=sleep,
+    )
+
+
+def wait_for_maas_config_tenants_unhealthy_listing_tenant(
+    maas_config: MaaSConfig,
+    unhealthy_tenant_name: str,
+    wait_timeout: int = TENANTS_HEALTHY_AGGREGATION_WAIT_TIMEOUT_SECONDS,
+    sleep: int = TENANTS_HEALTHY_POLL_SECONDS,
+) -> MaasConfigConditionSnapshot:
+    """Wait until Config/default TenantsHealthy=False and the message names the unhealthy tenant."""
+    return wait_for_maas_config_tenants_healthy(
+        maas_config=maas_config,
+        expected_status="False",
+        expected_reasons=TENANTS_UNHEALTHY_REASONS,
+        message_must_contain=unhealthy_tenant_name,
+        wait_timeout=wait_timeout,
+        sleep=sleep,
     )

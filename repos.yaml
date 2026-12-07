@@ -1,0 +1,86 @@
+# fullsend manifest for opendatahub-io/opendatahub-tests.
+#
+# This file is the source of truth for fullsend in this repo. fullsend
+# renders .fullsend/config.yaml and the fullsend workflow files
+# (fullsend.yaml, fullsend-fork-pr.yaml and prioritize.yml under
+# .github/workflows/) from it and overwrites any direct edit to those
+# files on the next install.
+#
+# To change a setting or upgrade fullsend:
+#   1. Edit this file (to upgrade, bump github.fullsend_ref to a released
+#      tag). Then check the fullsend release notes for breaking changes
+#      to this file's format.
+#   2. Download the fullsend CLI of the SAME release as fullsend_ref:
+#      https://github.com/fullsend-ai/fullsend/releases
+#   3. As a repo admin: fullsend repos install -f repos.yaml --dry-run,
+#      then:            fullsend repos install -f repos.yaml
+#   4. Merge the PR that install opens, and commit any edits install
+#      makes to this file (e.g. trace_context updates).
+#
+# defaults.signoff is true because this repo enforces DCO: install then
+# adds a Signed-off-by trailer to every scaffold commit it creates.
+#
+# Renovate does not upgrade fullsend. At most it moves a `uses:` pin in
+# a workflow file, which would leave the workflow files, this file and
+# the rendered config on different versions. Only bump fullsend via the
+# steps above.
+#
+# Only the review agent is enabled (see agents below). Enable others by
+# flipping enabled to true and rerunning the install steps above; do it
+# one agent at a time.
+#
+# Docs: https://github.com/fullsend-ai/fullsend/blob/main/docs/cli/repos.md
+---
+version: 1
+defaults:
+    inference:
+        auth: vertex-wif
+    config:
+        tracker:
+            github:
+                allowed_targets:
+                    orgs:
+                        - opendatahub-io
+        agents:
+            - name: code
+              enabled: true
+              runtime: claude
+              model: opus
+            - name: fix
+              enabled: true
+              runtime: claude
+              model: opus
+            - name: prioritize
+              enabled: false
+            - name: review
+              runtime: pi
+              model: sonnet
+              subagents:
+                  challenger: opus
+                  correctness: google-vertex/gemini-3.8-flash
+                  docs-currency: google-vertex/gemini-3.8-flash
+                  intent-coherence: google-vertex/gemini-3.8-flash
+                  risk-assessment: google-vertex/gemini-3.8-flash
+                  security: google-vertex/gemini-3.8-flash
+                  style-conventions: google-vertex/gemini-3.8-flash
+            - name: retro
+              enabled: false
+            - name: triage
+              enabled: true
+              model: sonnet
+        inference:
+            project: it-gcp-adlc-user-rhai
+    signoff: true
+github:
+    fullsend_ref: v0.58.0
+    repos:
+        - name: opendatahub-io/opendatahub-tests
+          config:
+            inference:
+                wif_provider: projects/950291184545/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-opendatahub-io-opendatahub-te
+            trace_context:
+                installation_id: 09029e7c0dee32d6c8b90a53841a8acf
+                signing_key:
+                    secret: FULLSEND_TRACE_SIGNING_KEY
+                verification_keys:
+                    active: hsLWZqaXPWbvZRoyX18IkCzmueryA+6XCRx9jHTZyp8=

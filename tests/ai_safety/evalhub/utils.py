@@ -4,19 +4,28 @@ from typing import Any, Final
 import pytest
 import requests
 import structlog
+import yaml
 from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import NotFoundError
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.custom_resource_definition import CustomResourceDefinition
+from ocp_resources.deployment import Deployment
 from ocp_resources.evalhub import EvalHub
 from ocp_resources.job import Job
 from ocp_resources.mlflow import MLflow
-from ocp_resources.pod import Pod
+from ocp_resources.pod import ExecOnPodError, Pod
+from ocp_resources.resource import Resource
 from ocp_resources.role_binding import RoleBinding
+from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.ai_safety.evalhub.constants import (
+    EVALHUB_APP_LABEL,
     EVALHUB_COLLECTIONS_PATH,
+    EVALHUB_COMPONENT_LABEL,
+    EVALHUB_CONFIG_VOLUME_NAME,
+    EVALHUB_CONTAINER_NAME,
     EVALHUB_CRD_NAME,
     EVALHUB_DEFAULT_HARDWARE_PROFILE,
     EVALHUB_FULL_API_VERSION_V1,
@@ -34,6 +43,8 @@ from tests.ai_safety.evalhub.constants import (
     EVALHUB_K8S_LABEL_COMPONENT_VALUE,
     EVALHUB_K8S_LABEL_JOB_ID,
     EVALHUB_LOG_CONTENT_TYPE,
+    EVALHUB_METRICS_PATH,
+    EVALHUB_METRICS_PORT,
     EVALHUB_MT_CR_NAME,
     EVALHUB_PROVIDERS_PATH,
     EVALHUB_VLLM_EMULATOR_PORT,
@@ -43,10 +54,32 @@ from tests.ai_safety.evalhub.constants import (
     HF_NESTED_SUB_PATH,
     HF_TOKENIZER_PATH,
 )
+from utilities.constants import Timeout
 from utilities.guardrails import get_auth_headers
-from utilities.kueue_utils import KUEUE_QUEUE_NAME_LABEL, LocalQueue, Workload
+from utilities.kueue_utils import (
+    KUEUE_QUEUE_NAME_LABEL,
+    LocalQueue,
+    Workload,
+    count_pods_started,
+    workload_has_condition,
+)
 
 LOGGER = structlog.get_logger(name=__name__)
+
+
+def delete_leftover_if_exists(resource: Resource, timeout: int) -> None:
+    """Delete a fixed-name resource left over from a previous run, if it still exists.
+
+    Based on _cleanup_ns_if_exists in k8s_lifecycle_signals/conftest.py, generalized to any
+    Resource since these fixtures also need to recover ClusterQueues and ResourceFlavors,
+    not just namespaces. resource.delete(wait=True) returns False on timeout instead of
+    raising, so the return value must be checked to catch a stuck delete.
+    """
+    if not resource.exists:
+        return
+    LOGGER.warning(f"{resource.kind} '{resource.name}' left over from a previous run, deleting before setup")
+    if not resource.delete(wait=True, timeout=timeout):
+        pytest.fail(f"{resource.kind} '{resource.name}' did not finish deleting within {timeout}s")
 
 
 def is_evalhub_crd_available(admin_client: DynamicClient) -> bool:
@@ -69,6 +102,40 @@ class MLflowWithWorkspaces(MLflow):
         super().to_dict()
         if self._workspace_label_selector is not None and "spec" in self.res:
             self.res["spec"]["workspaceLabelSelector"] = self._workspace_label_selector
+
+
+def label_selector_matches(selector: dict[str, Any], labels: dict[str, str]) -> bool:
+    """Check whether a Kubernetes LabelSelector matches a set of labels.
+
+    Both ``matchLabels`` and ``matchExpressions`` must be satisfied, as in Kubernetes.
+
+    Args:
+        selector: LabelSelector dict with optional ``matchLabels`` and ``matchExpressions``.
+        labels: Labels of the object being selected, e.g. a namespace's labels.
+
+    Returns:
+        True if every requirement in the selector is satisfied by the labels.
+    """
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value:
+            return False
+    for expression in selector.get("matchExpressions") or []:
+        key = expression["key"]
+        operator = expression["operator"]
+        values = expression.get("values") or []
+        if operator == "In":
+            matched = key in labels and labels[key] in values
+        elif operator == "NotIn":
+            matched = key not in labels or labels[key] not in values
+        elif operator == "Exists":
+            matched = key in labels
+        elif operator == "DoesNotExist":
+            matched = key not in labels
+        else:
+            matched = False
+        if not matched:
+            return False
+    return True
 
 
 class TransientEvalhubHealthError(Exception):
@@ -1620,6 +1687,115 @@ def wait_for_evalhub_job_workload_absent(
         raise TimeoutExpiredError(f"Kueue Workload {workload_name} still present after {timeout}s") from None
 
 
+def submit_evalhub_kueue_job_and_get_id(
+    request_common: dict[str, str],
+    local_queue_name: str,
+    model_service_name: str,
+    tenant_namespace: str,
+    job_name: str,
+) -> str:
+    """Submit an EvalHub job to a Kueue LocalQueue and return its EvalHub job id.
+
+    ``request_common`` is the shared request configuration (host, token,
+    ca_bundle_file, tenant), i.e. the ``evalhub_kueue_request_common`` fixture.
+    """
+    data = submit_evalhub_job(
+        **request_common,
+        payload=build_evalhub_kueue_job_payload(
+            queue_name=local_queue_name,
+            model_service_name=model_service_name,
+            tenant_namespace=tenant_namespace,
+            job_name=job_name,
+        ),
+    )
+    return data["resource"]["id"]
+
+
+def wait_for_evalhub_pod_started(
+    admin_client: DynamicClient,
+    namespace: str,
+    evalhub_job_id: str,
+    timeout: int = Timeout.TIMEOUT_10MIN,
+) -> None:
+    """Wait until the EvalHub job's pod has started (Running or a terminal phase).
+
+    Preemption is only meaningful once the victim is occupying quota, so a
+    preemptor must be created only after the victim's pod has started.
+    """
+    selector = evalhub_runtime_label_selector(evalhub_job_id=evalhub_job_id)
+    try:
+        for started in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=count_pods_started,
+            labels=[selector],
+            namespace=namespace,
+            admin_client=admin_client,
+        ):
+            if started >= 1:
+                return
+    except TimeoutExpiredError:
+        pytest.fail(f"EvalHub job {evalhub_job_id} pod never started; cannot exercise preemption")
+
+
+def assert_evalhub_workload_not_finished(workload: Workload, evalhub_job_id: str) -> None:
+    """Fail the test if the EvalHub job's Workload has already finished.
+
+    ``wait_for_evalhub_pod_started`` also returns for a pod in a terminal phase, so a
+    fast job may finish before the preemptor exists; it then holds no quota and cannot
+    be preempted.
+
+    Args:
+        workload: The EvalHub job's Kueue Workload.
+        evalhub_job_id: EvalHub job id, used in the failure message.
+    """
+    if workload_has_condition(workload=workload, condition_type="Finished"):
+        pytest.fail(
+            f"EvalHub job {evalhub_job_id} finished before the preemptor was created; "
+            "it no longer holds quota, so preemption cannot be tested"
+        )
+
+
+def cleanup_evalhub_jobs_and_workloads(
+    request_common: dict[str, str],
+    admin_client: DynamicClient,
+    namespace: str,
+    job_ids: list[str],
+) -> None:
+    """Delete the jobs and wait until their Workloads are gone, so the test queue can be cleaned up.
+
+    Must run before any isolated ClusterQueue is torn down: the queue can't be
+    deleted while a Workload still references it.
+    """
+    for job_id in job_ids:
+        # Resolve the Workload name *before* deleting the Job: get_evalhub_job_workload
+        # finds the Workload via the Job's UID, so it can no longer resolve the name once
+        # the Job is gone.
+        workload = get_evalhub_job_workload(admin_client=admin_client, namespace=namespace, evalhub_job_id=job_id)
+        workload_name = workload.name if workload else None
+
+        try:
+            delete_evalhub_runtime_k8s_job(admin_client=admin_client, namespace=namespace, evalhub_job_id=job_id)
+        except Exception:
+            LOGGER.warning(f"Failed to delete Kubernetes Job for EvalHub job {job_id}", exc_info=True)
+
+        try:
+            cleanup_evalhub_job(**request_common, job_id=job_id)
+        except Exception:
+            LOGGER.warning(f"Failed to clean up job {job_id}", exc_info=True)
+
+        if workload_name:
+            try:
+                wait_for_evalhub_job_workload_absent(
+                    admin_client=admin_client,
+                    namespace=namespace,
+                    workload_name=workload_name,
+                    timeout=Timeout.TIMEOUT_2MIN,
+                )
+            except TimeoutExpiredError:
+                LOGGER.warning(f"Workload {workload_name} still present after cleaning up job {job_id}", exc_info=True)
+
+
 def assert_plain_text_logs_response(response: requests.Response) -> str:
     """Assert OpenAPI-conformant 200 text/plain log response and return the body."""
     assert response.status_code == 200, f"Expected 200 for job logs, got {response.status_code}: {response.text}"
@@ -1701,6 +1877,108 @@ def fetch_operator_metrics(
     )
     response.raise_for_status()
     return response.text
+
+
+def get_ready_evalhub_api_pod(client: DynamicClient, namespace: str) -> Pod | None:
+    """Return a running, ready EvalHub API pod that is not shutting down, or None if there is none yet.
+
+    After a rollout, the old pod can still be listed while it terminates, so the first
+    pod matching the label selector is not necessarily usable.
+    """
+    # raw=True reads pod data from a single list call, so a pod deleted mid-check
+    # can't raise NotFoundError on a per-pod fetch.
+    for pod in Pod.get(
+        client=client,
+        namespace=namespace,
+        label_selector=f"app={EVALHUB_APP_LABEL},component={EVALHUB_COMPONENT_LABEL}",
+        raw=True,
+    ):
+        if pod.metadata.deletionTimestamp or not pod.status or pod.status.phase != Pod.Status.RUNNING:
+            continue
+        container_statuses = pod.status.containerStatuses or []
+        if container_statuses and all(status.ready for status in container_statuses):
+            return Pod(client=client, namespace=namespace, name=pod.metadata.name)
+    return None
+
+
+def assert_evalhub_otel_metrics_enabled(evalhub_deployment: Deployment) -> None:
+    """Assert that the EvalHub deployment runs with OTEL metrics enabled.
+
+    EvalHub emits HTTP request metrics on /metrics only when both ``otel.enabled`` and
+    ``otel.enable_metrics`` are true in its config.yaml, which the operator generates from
+    ``spec.otel`` on the EvalHub CR. With the default CR (no ``spec.otel``), /metrics has
+    no HTTP metrics, so tests that check them must enable OTEL.
+
+    Args:
+        evalhub_deployment: EvalHub API Deployment created by the operator.
+
+    Raises:
+        AssertionError: If the mounted config.yaml does not enable OTEL metrics.
+    """
+    volumes = evalhub_deployment.instance.spec.template.spec.volumes or []
+    config_volume = next((volume for volume in volumes if volume.name == EVALHUB_CONFIG_VOLUME_NAME), None)
+    assert config_volume and config_volume.configMap, (
+        f"Deployment {evalhub_deployment.name} has no ConfigMap volume named '{EVALHUB_CONFIG_VOLUME_NAME}'"
+    )
+    config_map = ConfigMap(
+        client=evalhub_deployment.client,
+        name=config_volume.configMap.name,
+        namespace=evalhub_deployment.namespace,
+        ensure_exists=True,
+    )
+    config = yaml.safe_load((config_map.instance.data or {}).get("config.yaml") or "") or {}
+    otel_config = config.get("otel") or {}
+    assert otel_config.get("enabled") and otel_config.get("enable_metrics"), (
+        "EvalHub HTTP request metrics require OTEL metrics: set spec.otel with enabled and enableMetrics "
+        f"on the EvalHub CR (e.g. EVALHUB_OTEL_METRICS_STDOUT_CONFIG). ConfigMap {config_map.name} has "
+        f"otel config: {otel_config}"
+    )
+
+
+def fetch_evalhub_metrics(client: DynamicClient, evalhub_metrics_service: Service, timeout: int = 120) -> str:
+    """Fetch raw Prometheus text from the EvalHub metrics Service.
+
+    The metrics port is cluster-internal with no Route, so the request is made with curl
+    from inside an EvalHub API pod rather than from the test runner. The pod is selected
+    on each call so a pod replaced since an earlier scrape is not reused. If the pod is
+    deleted or the exec fails before curl runs, another ready pod is selected; a curl
+    failure is raised as is.
+
+    Args:
+        client: Kubernetes dynamic client.
+        evalhub_metrics_service: Metrics Service created by the operator for EvalHub.
+        timeout: Seconds to wait for a ready EvalHub API pod.
+
+    Returns:
+        Raw Prometheus text-format string from the /metrics endpoint.
+
+    Raises:
+        ExecOnPodError: If curl fails, for example on an HTTP error from /metrics.
+    """
+    url = (
+        f"http://{evalhub_metrics_service.name}.{evalhub_metrics_service.namespace}"
+        f".svc.cluster.local:{EVALHUB_METRICS_PORT}{EVALHUB_METRICS_PATH}"
+    )
+    for evalhub_api_pod in TimeoutSampler(
+        wait_timeout=timeout,
+        sleep=5,
+        func=get_ready_evalhub_api_pod,
+        client=client,
+        namespace=evalhub_metrics_service.namespace,
+    ):
+        if not evalhub_api_pod:
+            continue
+        try:
+            # -f makes curl exit non-zero on HTTP errors, which fails the pod exec
+            return evalhub_api_pod.execute(command=["curl", "-sSf", url], container=EVALHUB_CONTAINER_NAME)
+        except NotFoundError:
+            LOGGER.info(f"EvalHub pod {evalhub_api_pod.name} was deleted before the scrape, selecting another pod")
+        except ExecOnPodError as exc:
+            # rc -1 means the exec itself failed (pod shutting down, stream closed); any other
+            # rc is curl's exit code, which is a real failure of the metrics endpoint
+            if exc.rc != -1:
+                raise
+            LOGGER.info(f"Exec on EvalHub pod {evalhub_api_pod.name} failed ({exc.err}), selecting another pod")
 
 
 def fetch_trace_collector_logs(trace_collector_pod: Pod, tail_lines: int = 5000) -> str:
@@ -1799,6 +2077,34 @@ def metric_value_sum(
         except TypeError, ValueError:
             pass
     return total
+
+
+def metric_values_by_label(
+    metrics: dict[str, list[dict[str, Any]]],
+    metric_name: str,
+    label_name: str,
+    label_filter: dict[str, str] | None = None,
+) -> dict[str, float]:
+    """Sum a metric's sample values per value of one label.
+
+    Samples that do not carry ``label_name`` are skipped.
+
+    Args:
+        metrics: Output from ``parse_prometheus_text``.
+        metric_name: Metric family name.
+        label_name: Label to group by (e.g. ``error_type``).
+        label_filter: Optional label filter applied before grouping.
+
+    Returns:
+        Mapping of label value to summed sample value.
+    """
+    values: dict[str, float] = {}
+    for sample in get_metric_samples(metrics=metrics, metric_name=metric_name, label_filter=label_filter):
+        if label_name not in sample["labels"]:
+            continue
+        label_value = sample["labels"][label_name]
+        values[label_value] = values.get(label_value, 0.0) + float(sample["value"])
+    return values
 
 
 def parse_trace_spans_from_logs(logs: str) -> list[dict[str, Any]]:

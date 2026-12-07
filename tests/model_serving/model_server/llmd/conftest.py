@@ -19,7 +19,6 @@ from ocp_resources.role import Role
 from ocp_resources.role_binding import RoleBinding
 from ocp_resources.secret import Secret
 from ocp_resources.service_account import ServiceAccount
-from pytest_testconfig import config as py_config
 
 from tests.model_serving.model_server.kserve.model_cache.utils import (
     LOCAL_MODEL_NODE_GROUP_NAME,
@@ -33,6 +32,7 @@ from tests.model_serving.model_server.llmd.constants import (
 from tests.model_serving.model_server.llmd.llmd_configs import TinyLlamaOciConfig, TinyLlamaS3Config
 from tests.model_serving.model_server.llmd.utils import (
     bind_connection_overrides,
+    collect_llmisvc_pod_information,
     wait_for_llmisvc,
     wait_for_llmisvc_pods_ready,
 )
@@ -387,18 +387,18 @@ def tinyllama_model_cache_download_secret(
     models_s3_bucket_name: str,
     models_s3_bucket_region: str,
     models_s3_bucket_endpoint: str,
+    model_cache_namespace: str,
 ) -> Generator[Secret]:
-    """S3 credential secret in the applications namespace for downloading the cached TinyLlama model.
+    """S3 credential secret in the model cache job namespace for downloading the cached TinyLlama model.
 
     Mirrors ``model_cache_download_s3_secret`` (``kserve/model_cache/conftest.py``) but targets
     the ``models_s3_bucket_*`` credentials that back ``ModelStorage.S3.TINYLLAMA`` (a different
     bucket than the generic ``ci_s3_bucket_*`` used for the MNIST ONNX cache).
     """
-    applications_namespace: str = py_config["applications_namespace"]
     with s3_endpoint_secret(
         client=admin_client,
         name=f"tinyllama-mc-dl-secret-{shortuuid.uuid()[:10].lower()}",
-        namespace=applications_namespace,
+        namespace=model_cache_namespace,
         aws_access_key=aws_access_key_id,
         aws_secret_access_key=aws_secret_access_key,
         aws_s3_region=models_s3_bucket_region,
@@ -594,7 +594,10 @@ def _create_llmisvc_from_config(
         service_account=service_account,
         teardown=teardown,
     ) as llm_service:
-        if config_cls.wait:
-            wait_for_llmisvc(llmisvc=llm_service, timeout=config_cls.wait_timeout)
-            wait_for_llmisvc_pods_ready(client=client, llmisvc=llm_service)
-        yield llm_service
+        try:
+            if config_cls.wait:
+                wait_for_llmisvc(llmisvc=llm_service, timeout=config_cls.wait_timeout)
+                wait_for_llmisvc_pods_ready(client=client, llmisvc=llm_service)
+            yield llm_service
+        finally:
+            collect_llmisvc_pod_information(llmisvc=llm_service)

@@ -8,6 +8,7 @@ import tarfile
 import zipfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -47,6 +48,7 @@ from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from ocp_resources.serving_runtime import ServingRuntime
+from ocp_resources.storage_class import StorageClass
 from ocp_resources.subscription import Subscription
 from ocp_resources.utils.constants import DEFAULT_CLUSTER_RETRY_EXCEPTIONS
 from ocp_utilities.exceptions import NodeNotReadyError, NodeUnschedulableError
@@ -205,6 +207,105 @@ def wait_for_replicas_in_deployment(deployment: Deployment, replicas: int, timeo
             f"Replicas are not updated in spec.replicas for deployment {deployment.name}.Current replicas: {_replicas}"
         )
         raise
+
+
+def wait_for_deployment_rollout(
+    deployment: Deployment,
+    timeout: int = Timeout.TIMEOUT_5MIN,
+    min_replicas: int = 0,
+) -> None:
+    """Wait until a Deployment rolling update has fully converged.
+
+    Unlike ``wait_for_replicas``, this waits for the controller to observe the
+    latest generation and for updated pods to replace previous ones. Ready
+    counts alone can still match the old ReplicaSet during an in-place rollout.
+
+    When ``min_replicas`` is set, ``spec.replicas`` must also be at least that
+    value. This rejects a finished rollout to zero (for example a Managed
+    TrustyAI operator stuck at ``replicas:0``), which would otherwise satisfy
+    the generation/updated/unavailable checks with all counts at 0. Prefer
+    ``spec.replicas`` over ``availableReplicas``: during scale-to-zero a
+    terminating pod can still be Ready, so available can stay 1 while desired
+    is already 0.
+
+    Args:
+        deployment: Deployment that was patched or annotated to trigger a rollout.
+        timeout: Maximum wait time in seconds.
+        min_replicas: Minimum accepted ``spec.replicas``. Use ``1`` when a live
+            pod is required (for example TrustyAI operator restart).
+
+    Raises:
+        RuntimeError: If the rollout does not finish within ``timeout``.
+    """
+    last_status: Any = None
+    last_desired: int | None = None
+    try:
+        for instance in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: deployment.instance,
+            exceptions_dict={NotFoundError: []},
+        ):
+            status = instance.status
+            last_status = status
+            if status is None:
+                continue
+            desired = instance.spec.replicas if instance.spec.replicas is not None else 1
+            last_desired = desired
+            generation = instance.metadata.generation or 0
+            observed = getattr(status, "observedGeneration", None) or 0
+            updated = getattr(status, "updatedReplicas", None) or 0
+            total = getattr(status, "replicas", None) or 0
+            unavailable = getattr(status, "unavailableReplicas", None) or 0
+            if (
+                desired >= min_replicas
+                and observed >= generation
+                and updated >= desired
+                and total <= updated
+                and unavailable == 0
+            ):
+                return
+    except TimeoutExpiredError as err:
+        raise RuntimeError(
+            f"Deployment {deployment.name} rollout did not finish within {timeout}s "
+            f"(min_replicas={min_replicas}, last desired={last_desired}). Last status: {last_status}"
+        ) from err
+
+
+TRUSTYAI_OPERATOR_RESTART_ANNOTATION = "trustyai.opendatahub.io/restartedAt"
+
+
+def restart_trustyai_operator(trustyai_operator_deployment: Deployment, timeout: int = Timeout.TIMEOUT_5MIN) -> None:
+    """Force a TrustyAI operator rolling restart without scaling to zero.
+
+    Patches a pod-template annotation to bump the Deployment generation, then
+    waits for rollout completion with at least one desired replica. Scaling to
+    0 races with the platform TrustyAI reconciler: MergeDeployments preserves
+    live replicas when ``opendatahub.io/managed`` is unset, so a force-owned
+    SSA apply can permanently lock Managed TrustyAI at ``replicas:0``.
+
+    Args:
+        trustyai_operator_deployment: TrustyAI operator controller Deployment.
+        timeout: Maximum wait time for the rollout to complete.
+    """
+    restarted_at = datetime.now(tz=UTC).strftime(format="%Y-%m-%dT%H:%M:%SZ")
+    template_meta = trustyai_operator_deployment.instance.spec.template.metadata
+    annotations = dict(getattr(template_meta, "annotations", None) or {})
+    annotations[TRUSTYAI_OPERATOR_RESTART_ANNOTATION] = restarted_at
+    ResourceEditor(
+        patches={
+            trustyai_operator_deployment: {
+                "spec": {
+                    "template": {
+                        "metadata": {
+                            "annotations": annotations,
+                        }
+                    }
+                }
+            }
+        }
+    ).update()
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=timeout, min_replicas=1)
 
 
 def wait_for_inference_deployment_replicas(
@@ -907,6 +1008,89 @@ def get_dsci_applications_namespace(client: DynamicClient) -> str:
             raise ValueError(f"DSCI applications namespace not found in {dsci_name}")
 
     raise MissingResourceError(f"DSCI {dsci_name} not found")
+
+
+def get_dsci_monitoring_namespace(client: DynamicClient) -> str:
+    """
+    Get the namespace where DSCI monitoring (odh-observability) resources are deployed.
+
+    The namespace is immutable in DSCI, so it is read, never written. Falls back to the
+    operator default (opendatahub for ODH, redhat-ods-monitoring for OpenShift AI).
+
+    Args:
+        client (DynamicClient): DynamicClient object
+
+    Returns:
+        str: Monitoring namespace name.
+
+    Raises:
+        MissingResourceError: If DSCI not found
+    """
+    dsci_name = py_config["dsci_name"]
+    dsci = DSCInitialization(client=client, name=dsci_name)
+
+    if not dsci.exists:
+        raise MissingResourceError(f"DSCI {dsci_name} not found")
+
+    if monitoring_namespace := dsci.instance.spec.get("monitoring", {}).get("namespace"):
+        return monitoring_namespace
+
+    return "opendatahub" if get_operator_distribution(client=client) == "Open Data Hub" else "redhat-ods-monitoring"
+
+
+def get_default_storage_class_name(client: DynamicClient) -> str:
+    """
+    Get the name of the cluster default StorageClass.
+
+    Args:
+        client (DynamicClient): DynamicClient object
+
+    Returns:
+        str: Name of the StorageClass annotated as the cluster default.
+
+    Raises:
+        ResourceNotReadyError: If no default StorageClass is found.
+    """
+    default_storage_classes = [
+        storage_class
+        for storage_class in StorageClass.get(client=client)
+        if (storage_class.instance.metadata.annotations or {}).get("storageclass.kubernetes.io/is-default-class")
+        == "true"
+    ]
+
+    if not default_storage_classes:
+        raise ResourceNotReadyError("No default StorageClass found; storageClassName cannot be discovered")
+
+    if len(default_storage_classes) > 1:
+        default_storage_class_names = [sc.name for sc in default_storage_classes]
+        LOGGER.warning(f"Multiple default StorageClasses found: {default_storage_class_names}")
+
+    return default_storage_classes[0].name
+
+
+@contextmanager
+def update_dsci_monitoring_spec(
+    dsci_resource: DSCInitialization,
+    monitoring_spec: dict[str, Any],
+    wait_timeout: int = Timeout.TIMEOUT_10MIN,
+) -> Generator[DSCInitialization, Any, Any]:
+    """
+    Temporarily patch DSCI spec.monitoring and restore the original spec on exit.
+
+    Args:
+        dsci_resource (DSCInitialization): DSCI resource to patch.
+        monitoring_spec (dict[str, Any]): Full spec.monitoring value to apply.
+        wait_timeout (int): Timeout for waiting DSCI Ready after patch and restore.
+
+    Yields:
+        DSCInitialization: The patched DSCI resource.
+    """
+    try:
+        with ResourceEditor(patches={dsci_resource: {"spec": {"monitoring": monitoring_spec}}}):
+            dsci_resource.wait_for_condition(condition="Ready", status="True", timeout=wait_timeout)
+            yield dsci_resource
+    finally:
+        dsci_resource.wait_for_condition(condition="Ready", status="True", timeout=wait_timeout)
 
 
 def get_operator_distribution(client: DynamicClient, dsc_name: str = "default-dsc") -> str:
