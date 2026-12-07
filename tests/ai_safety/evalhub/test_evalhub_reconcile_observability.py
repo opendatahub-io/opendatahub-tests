@@ -1357,6 +1357,30 @@ class TestEvalHubReconcileUpgrade:
     fixture, so the behavior cannot be verified here. Tracked under RHAI-241.
     """
 
+    @pytest.mark.pre_upgrade
+    def test_evalhub_upg_pre_upgrade_namespace(
+        self,
+        model_namespace: Namespace,
+    ) -> None:
+        """Create the test-evalhub-upg namespace during the pre-upgrade phase.
+
+        Given the pre-upgrade phase of an upgrade run,
+        when this test requests the class-scoped model_namespace fixture,
+        then the test-evalhub-upg namespace is created and retained
+        (teardown is disabled during --pre-upgrade) for the post-upgrade tests.
+
+        In a combined run (--pre-upgrade --post-upgrade), the fixture itself
+        creates the namespace at class setup if it does not already exist, so
+        creation does not depend on this test being selected; the namespace is
+        torn down at class teardown, after the post-upgrade tests finish.
+
+        Without a runnable pre_upgrade test in this class, nothing selects the
+        class during a pre-upgrade-only run, so the namespace is never created
+        and the post-upgrade tests fail at setup with NotFound
+        (RHAI-148287, RHAI-148302).
+        """
+        assert model_namespace.name == "test-evalhub-upg"
+
     @pytest.mark.post_upgrade
     def test_new_metrics_appear_after_upgrade(
         self,
