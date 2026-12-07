@@ -131,8 +131,29 @@ def model_namespace(
     ns = Namespace(client=admin_client, name=request.param["name"])
 
     if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
+        if ns.exists:
+            # Namespace was created and retained by the pre-upgrade phase
+            # (a separate --pre-upgrade run, or the paired pre-upgrade class
+            # of a combined run): reuse it and clean up at teardown.
+            yield ns
+            ns.clean_up()
+        elif pytestconfig.option.pre_upgrade:
+            # Combined run (--pre-upgrade --post-upgrade) where nothing
+            # created this namespace yet (e.g. the paired pre-upgrade tests
+            # were deselected): create it here instead of relying on a
+            # specific test being selected, and tear it down at class end,
+            # after the class's post-upgrade tests have finished.
+            with create_ns(
+                admin_client=admin_client,
+                pytest_request=request,
+                teardown=True,
+            ) as ns:
+                yield ns
+        else:
+            pytest.fail(
+                f"Namespace {ns.name} does not exist. Run the pre-upgrade phase "
+                f"(--pre-upgrade) before running post-upgrade tests."
+            )
     else:
         with create_ns(
             admin_client=admin_client,
