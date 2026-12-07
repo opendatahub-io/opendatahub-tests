@@ -23,6 +23,12 @@
   "timezone": "America/New_York",
   "packageRules": [
     {
+      "description": "Do not bump fullsend-ai/fullsend; upgrade it through repos.yaml and the fullsend installer",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["fullsend-ai/fullsend"],
+      "enabled": false
+    },
+    {
       "groupName": "Python dependencies (minor and patch)",
       "matchUpdateTypes": [
         "minor",
