@@ -98,7 +98,7 @@ from tests.ai_safety.image_constants import AiSafetyImages
 from utilities.certificates_utils import create_ca_bundle_file
 from utilities.constants import Labels, LLMdInferenceSimConfig, Protocols
 from utilities.general import collect_pod_information
-from utilities.infra import create_inference_token, create_ns
+from utilities.infra import create_inference_token, create_ns, wait_for_deployment_rollout
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -2363,18 +2363,18 @@ def operator_with_otel_tracing(
     trustyai_operator_deployment: Deployment,
     otel_trace_collector_service: Service,
 ) -> Generator[Deployment, Any, Any]:
-    """Patch operator deployment with OTEL env vars and restart.
+    """Patch operator deployment with OTEL env vars and wait for rollout.
 
-    Injects OTEL_EXPORTER_OTLP_ENDPOINT pointing to the trace collector, then
-    scales the operator down/up so the new env vars take effect. On teardown,
-    ResourceEditor restores original state and the operator is restarted again.
+    Injects OTEL_EXPORTER_OTLP_ENDPOINT pointing to the trace collector. The env
+    patch changes the pod template and triggers a rolling restart. Do not scale
+    to 0: platform MergeDeployments can preserve replicas:0 under Managed and
+    leave TrustyAI permanently NotReady.
     """
     endpoint = (
         f"http://{otel_trace_collector_service.name}"
         f".{otel_trace_collector_service.namespace}"
         f".svc.cluster.local:{OTEL_COLLECTOR_GRPC_PORT}"
     )
-    num_replicas: int = trustyai_operator_deployment.instance.spec.replicas
 
     env_patch = [
         {"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": endpoint},
@@ -2404,14 +2404,10 @@ def operator_with_otel_tracing(
             }
         }
     ):
-        trustyai_operator_deployment.scale_replicas(replica_count=0)
-        trustyai_operator_deployment.scale_replicas(replica_count=num_replicas)
-        trustyai_operator_deployment.wait_for_replicas(timeout=300)
+        wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300, min_replicas=1)
         yield trustyai_operator_deployment
 
-    trustyai_operator_deployment.scale_replicas(replica_count=0)
-    trustyai_operator_deployment.scale_replicas(replica_count=num_replicas)
-    trustyai_operator_deployment.wait_for_replicas(timeout=300)
+    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=300, min_replicas=1)
 
 
 @pytest.fixture(scope="class")
