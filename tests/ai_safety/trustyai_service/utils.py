@@ -323,6 +323,10 @@ def validate_trustyai_service_db_conn_failure(trustyai_service: TrustyAIService)
 def _trustyai_pod_state_summary(client: DynamicClient, namespace: str, name: str) -> str:
     """Describe the TrustyAI service pods for a failure message.
 
+    Diagnostics are best-effort: the pod listing and inspection run while a rollout
+    has already failed, so an API error here is reported in the returned text instead
+    of masking the failure that triggered the report.
+
     Args:
         client: The Kubernetes dynamic client.
         namespace: Namespace of the TrustyAI service.
@@ -332,26 +336,29 @@ def _trustyai_pod_state_summary(client: DynamicClient, namespace: str, name: str
         One entry per pod with its phase and the state of each container, so an
         image pull stall can be told apart from a crash loop.
     """
-    pods = list(Pod.get(client=client, namespace=namespace, label_selector=f"app.kubernetes.io/instance={name}"))
-    if not pods:
-        return "no TrustyAI service pods found"
+    try:
+        pods = list(Pod.get(client=client, namespace=namespace, label_selector=f"app.kubernetes.io/instance={name}"))
+        if not pods:
+            return "no TrustyAI service pods found"
 
-    summary = []
-    for pod in pods:
-        pod_status = pod.instance.to_dict().get("status") or {}
-        containers = []
-        for container_status in pod_status.get("containerStatuses") or []:
-            state = container_status.get("state") or {}
-            state_name = next(iter(state), "unknown")
-            state_detail = state.get(state_name) or {}
-            reason = state_detail.get("reason") or state_detail.get("message") or ""
-            containers.append(
-                f"{container_status.get('name')}={state_name}"
-                f"{f'/{reason}' if reason else ''}"
-                f"(ready={container_status.get('ready')}, restarts={container_status.get('restartCount')})"
-            )
-        summary.append(f"{pod.name} phase={pod_status.get('phase')} [{' '.join(containers) or 'no containers'}]")
-    return "; ".join(summary)
+        summary = []
+        for pod in pods:
+            pod_status = pod.instance.to_dict().get("status") or {}
+            containers = []
+            for container_status in pod_status.get("containerStatuses") or []:
+                state = container_status.get("state") or {}
+                state_name = next(iter(state), "unknown")
+                state_detail = state.get(state_name) or {}
+                reason = state_detail.get("reason") or state_detail.get("message") or ""
+                containers.append(
+                    f"{container_status.get('name')}={state_name}"
+                    f"{f'/{reason}' if reason else ''}"
+                    f"(ready={container_status.get('ready')}, restarts={container_status.get('restartCount')})"
+                )
+            summary.append(f"{pod.name} phase={pod_status.get('phase')} [{' '.join(containers) or 'no containers'}]")
+        return "; ".join(summary)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the rollout failure
+        return f"pod state unavailable ({type(exc).__name__}: {exc})"
 
 
 def wait_for_trustyai_service_ready(
