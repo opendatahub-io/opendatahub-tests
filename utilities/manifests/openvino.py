@@ -48,10 +48,21 @@ OPENVINO_INFERENCE_CONFIG = {
         },
         "age-gender-recognition": {
             "query_input": "@utilities/manifests/openvino/age-gender-input.json",
-            "query_output": r'{"model_name":".*","model_version":".*","outputs":\['
-            r'(?=.*"name":"age_conv3","shape":\[1,1,1,1\],"datatype":"FP32","data":\[0\.\d+\])'
-            r'(?=.*"name":"prob","shape":\[1,2,1,1\],"datatype":"FP32","data":\[0\.\d+,0\.\d+\])'
-            r'.*\]\}',
+            # Field order inside each output object is not significant in JSON, and
+            # probabilities may serialize as 1.0, 0.1234 or 1e-05, so each output
+            # object is validated with order-agnostic lookaheads scoped to the object
+            # (no nested braces inside an output object) and a generic float pattern.
+            "query_output": (
+                r'{"model_name":".*","model_version":".*","outputs":\['
+                r'(?=.*\{(?=[^{}]*"name":"age_conv3")(?=[^{}]*"shape":\[1,1,1,1\])'
+                r'(?=[^{}]*"datatype":"FP32")(?=[^{}]*"data":\[\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\])'
+                r'[^{}]*\})'
+                r'(?=.*\{(?=[^{}]*"name":"prob")(?=[^{}]*"shape":\[1,2,1,1\])'
+                r'(?=[^{}]*"datatype":"FP32")'
+                r'(?=[^{}]*"data":\[\d+(?:\.\d+)?(?:[eE][-+]?\d+)?,\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\])'
+                r'[^{}]*\})'
+                r'.*\]\}'
+            ),
             "use_regex": True
         },
 
