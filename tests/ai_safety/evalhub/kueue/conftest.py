@@ -58,6 +58,7 @@ from utilities.kueue_utils import (
     full_kueue_controller_cleanup,
     get_kueue_controller_pod_uids,
     get_kueue_cr_frameworks,
+    wait_for_kueue_controller_pods,
     wait_for_kueue_controller_rollout,
     wait_for_kueue_cr_frameworks,
     wait_for_kueue_crds_available,
@@ -324,11 +325,17 @@ def kueue_cr(
                 )
                 wait_for_kueue_cr_frameworks(kueue_cr=existing, frameworks=required_frameworks)
                 try:
-                    wait_for_kueue_controller_rollout(
-                        client=admin_client,
-                        baseline_pod_uids=baseline_pod_uids,
-                        timeout=Timeout.TIMEOUT_10MIN,
-                    )
+                    if baseline_pod_uids:
+                        wait_for_kueue_controller_rollout(
+                            client=admin_client,
+                            baseline_pod_uids=baseline_pod_uids,
+                            timeout=Timeout.TIMEOUT_10MIN,
+                        )
+                    else:
+                        # Freshly installed operator: there is no pod set to replace, and the pods
+                        # that come up already run the patched configuration.
+                        LOGGER.info("No Kueue controller pods yet; waiting for them to come up")
+                        wait_for_kueue_controller_pods(client=admin_client)
                 except TimeoutExpiredError as exc:
                     raise TimeoutExpiredError(
                         f"{exc} Kueue CR frameworks: {sorted(get_kueue_cr_frameworks(kueue_cr=existing))}; "

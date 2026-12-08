@@ -811,6 +811,56 @@ def wait_for_kueue_controller_rollout(
         ) from None
 
 
+def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout.TIMEOUT_10MIN) -> None:
+    """Wait until the Kueue controller pods exist and all of them report Ready.
+
+    Use this instead of ``wait_for_kueue_controller_rollout`` when the operator was
+    just installed and no controller pods exist yet: there is no pod set to replace,
+    and the pods that come up already run the patched configuration.
+
+    Args:
+        client: Kubernetes client with admin privileges.
+        timeout: Maximum seconds to wait for the pods.
+
+    Raises:
+        TimeoutExpiredError: If the pods do not exist and report Ready within ``timeout``.
+    """
+    state: dict[str, str] = {}
+
+    def _pods_ready() -> bool:
+        pods = list(
+            Pod.get(
+                label_selector=KUEUE_CONTROLLER_LABEL_SELECTOR,
+                namespace=KUEUE_OPERATOR_NAMESPACE,
+                client=client,
+            )
+        )
+        if not pods:
+            state.clear()
+            state["pods"] = "none"
+            return False
+
+        state.clear()
+        for pod in pods:
+            pod_status = pod.instance.to_dict().get("status") or {}
+            conditions = pod_status.get("conditions") or []
+            ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+            state[pod.name] = pod_status.get("phase", "unknown") if ready else "not-ready"
+            if not ready:
+                return False
+        return True
+
+    try:
+        for is_ready in TimeoutSampler(wait_timeout=timeout, sleep=5, func=_pods_ready):
+            if is_ready:
+                LOGGER.info("Kueue controller pods are ready")
+                return
+    except TimeoutExpiredError:
+        raise TimeoutExpiredError(
+            f"Kueue controller pods were not ready within {timeout}s after the operator install: {state}"
+        ) from None
+
+
 @retry(
     wait_timeout=Timeout.TIMEOUT_4MIN,
     sleep=5,
