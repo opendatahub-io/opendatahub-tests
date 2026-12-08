@@ -2,8 +2,13 @@ import structlog
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError, ResourceNotUniqueError
 from ocp_resources.cluster_service_version import ClusterServiceVersion
+from ocp_resources.namespace import Namespace
+from ocp_resources.operator import Operator
+from ocp_resources.operator_group import OperatorGroup
+from ocp_resources.subscription import Subscription
 from pytest_testconfig import config as py_config
 
+from utilities.constants import Timeout
 from utilities.infra import get_product_version
 
 LOGGER = structlog.get_logger(name=__name__)
@@ -50,3 +55,50 @@ def get_csv_related_images(admin_client: DynamicClient, csv_name: str | None = N
         prefix=csv_name,
         namespace=py_config["applications_namespace"],
     ).instance.spec.relatedImages
+
+
+def uninstall_operator(
+    admin_client: DynamicClient,
+    name: str,
+    timeout: int = Timeout.TIMEOUT_5MIN,
+    operator_namespace: str | None = None,
+    clean_up_namespace: bool = True,
+) -> None:
+    """Uninstall an operator installed by OLM.
+
+    Mirrors ``ocp_utilities.operators.uninstall_operator`` but calls
+    ``Operator.get(client=...)``, which openshift-python-wrapper >= 11.0.155 requires.
+    The helper in openshift-python-utilities 6.0.16 still passes ``dyn_client=`` and
+    therefore raises ``TypeError: Resource.get() missing 1 required positional
+    argument: 'client'``, leaving the operator, its CSV and its namespace behind.
+
+    Args:
+        admin_client: Cluster client with admin privileges.
+        name: Name of the operator (its Subscription name) to uninstall.
+        timeout: Seconds to wait for the CSV to be deleted.
+        operator_namespace: Namespace holding the Subscription and OperatorGroup.
+            Defaults to the operator name.
+        clean_up_namespace: Delete the operator namespace once the CSV is gone.
+
+    Raises:
+        TimeoutExpiredError: If the CSV is not deleted within ``timeout``.
+    """
+    operator_namespace = operator_namespace or name
+    csv_name = None
+    subscription = Subscription(client=admin_client, name=name, namespace=operator_namespace)
+    if subscription.exists:
+        csv_name = subscription.instance.status.installedCSV
+        subscription.clean_up()
+
+    OperatorGroup(client=admin_client, name=name, namespace=operator_namespace).clean_up()
+
+    if clean_up_namespace:
+        for operator in Operator.get(client=admin_client):
+            if operator.name.startswith(name):
+                namespace = Namespace(client=admin_client, name=operator_namespace or name.rsplit(".", maxsplit=1)[-1])
+                if namespace.exists:
+                    namespace.clean_up()
+
+    if csv_name:
+        csv = ClusterServiceVersion(client=admin_client, namespace=operator_namespace, name=csv_name)
+        csv.wait_deleted(timeout=timeout) if clean_up_namespace else csv.clean_up(wait=True)
