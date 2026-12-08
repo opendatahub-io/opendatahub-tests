@@ -43,7 +43,10 @@ LIFECYCLE_EVENT_EMISSION_SLA: int = 180
 LIFECYCLE_EVENT_EMISSION_TIMEOUT: int = 240
 
 # Timeouts
-LIFECYCLE_JOB_LABEL_TIMEOUT = 120
+# Operator reconcile on loaded CI clusters can lag well past 120s before the
+# phase label is applied (RHAI-148425); keep generous headroom like the event
+# emission timeout below.
+LIFECYCLE_JOB_LABEL_TIMEOUT = 300
 LIFECYCLE_JOB_SUBMIT_TIMEOUT = 600
 
 # Infrastructure failure constants
