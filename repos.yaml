@@ -20,14 +20,28 @@
 # defaults.signoff is true because this repo enforces DCO: install then
 # adds a Signed-off-by trailer to every scaffold commit it creates.
 #
-# Renovate does not upgrade fullsend. At most it moves a `uses:` pin in
-# a workflow file, which would leave the workflow files, this file and
-# the rendered config on different versions. Only bump fullsend via the
-# steps above.
+# Renovate does not upgrade fullsend (the rule lives in renovate.json at
+# the repo root). Only bump fullsend via the steps above.
 #
-# Only the review agent is enabled (see agents below). Enable others by
-# flipping enabled to true and rerunning the install steps above; do it
-# one agent at a time.
+# Jira: the code agent starts from RHAI issues whose "URL" field points
+# at this repository, when an account listed under authorization (below)
+# adds the ready-to-code label. The Jira poll needs two repository
+# secrets that install does NOT create: FULLSEND_JIRA_CLIENT_ID and
+# FULLSEND_JIRA_CLIENT_SECRET (the ADLC service account for RHAI, OAuth
+# client credentials). Do not set FULLSEND_JIRA_TOKEN: it cannot be
+# combined with the client credentials. Add the secrets BEFORE merging
+# a change that enables polling, or the poll fails on every run until
+# they exist.
+#
+# When you bump fullsend_ref:
+#   - Move the code agent's source: pin to the fullsend-ai/agents
+#     release with the same number:
+#       gh api repos/fullsend-ai/agents/commits/v<X.Y.Z> --jq .sha
+#       curl -sSfL https://raw.githubusercontent.com/fullsend-ai/agents/<sha>/harness/code.yaml | shasum -a 256
+#   - Check whether triage now starts from Jira by default: a fullsend
+#     release after v0.58.0 starts triage and code from Jira without a
+#     source pin, and the only opt-out (enabled: false) also turns
+#     triage off on GitHub. Decide before upgrading.
 #
 # Docs: https://github.com/fullsend-ai/fullsend/blob/main/docs/cli/repos.md
 ---
@@ -36,16 +50,48 @@ defaults:
     inference:
         auth: vertex-wif
     config:
+        # fullsend accepts one tracker per repository. This jira block
+        # replaces the tracker.github block that used to be here: agents
+        # can no longer create GitHub issues in the opendatahub-io org,
+        # and the jira-poll driver requires this block to be present.
         tracker:
-            github:
-                allowed_targets:
-                    orgs:
-                        - opendatahub-io
+            jira:
+                base_url: https://redhat.atlassian.net
+                project: RHAI
+                poll:
+                    enabled: true
+                    query: >-
+                        "URL[URL Field]" in ("https://github.com/opendatahub-io/opendatahub-tests",
+                        "https://github.com/opendatahub-io/opendatahub-tests/")
+                        AND statusCategory != Done ORDER BY updated DESC
+        authorization:
+            - provider: jira
+              # Who may start the agent from Jira (slash commands and
+              # labels). Fails closed: an account not listed is ignored.
+              write:
+                accounts:
+                    - "712020:f98b1bce-4c95-4124-a857-721df758b318"  # fege
+              labels: allowlist
+        artifacts:
+            by_source:
+                jira: metadata
+        progress:
+            by_source:
+                jira: quiet
         agents:
             - name: code
-              enabled: false
+              # The v0.58.0 Jira poller only dispatches agents that have a
+              # source pin (fullsend#9503). Pinned to the fullsend-ai/agents
+              # commit of v0.58.0, the same release as fullsend_ref. The pin
+              # applies to every code agent run, GitHub-started ones included.
+              source: https://raw.githubusercontent.com/fullsend-ai/agents/8f5ebd4ad8021d6d593e1f692e81bb22ce2549da/harness/code.yaml#sha256=1f5654a5d2f5f2b189126b7341e51496b82dc77749ec7a4d90221e32bb3809f0
+              enabled: true
+              runtime: claude
+              model: opus
             - name: fix
-              enabled: false
+              enabled: true
+              runtime: claude
+              model: opus
             - name: prioritize
               enabled: false
             - name: review
@@ -62,7 +108,12 @@ defaults:
             - name: retro
               enabled: false
             - name: triage
-              enabled: false
+              # No source: on purpose — the v0.58.0 Jira poller ignores
+              # agents without a pin, so triage does not start from Jira.
+              # It still runs from GitHub issues and PRs as before.
+              # Re-check this on every fullsend_ref bump (see header).
+              enabled: true
+              model: sonnet
         inference:
             project: it-gcp-adlc-user-rhai
     signoff: true

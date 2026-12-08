@@ -8,6 +8,7 @@ from tests.ai_safety.trustyai_module.constants import TRUSTYAI_MODULE_CRD_NAME
 from tests.ai_safety.trustyai_module.utils import (
     validate_configmap_exists,
     validate_deployment_available,
+    validate_probes_target_declared_ports,
     validate_trustyai_module_observed_generation,
     validate_trustyai_module_provisioning_succeeded,
     validate_trustyai_module_ready,
@@ -59,3 +60,25 @@ class TestTrustyAIModuleHealth:
         """Given the module reconciled, platform and DSC ConfigMaps are present."""
         validate_configmap_exists(configmap=trustyai_platform_configmap)
         validate_configmap_exists(configmap=trustyai_dsc_configmap)
+
+
+@pytest.mark.tier2
+@pytest.mark.ai_safety
+@pytest.mark.component_health
+@pytest.mark.usefixtures("modular_trustyai_architecture")
+class TestTrustyAIOperatorProbePorts:
+    """Both operator managers cross-check their probes against the ports they declare."""
+
+    def test_module_operator_probes_target_declared_ports(
+        self,
+        trustyai_module_operator_deployment: Deployment,
+    ) -> None:
+        """Given the module operator is deployed, then its probes target ports its container declares."""
+        validate_probes_target_declared_ports(deployment=trustyai_module_operator_deployment)
+
+    def test_workload_operator_probes_target_declared_ports(
+        self,
+        trustyai_workload_operator_deployment: Deployment,
+    ) -> None:
+        """Given the module reconciled the workload operator, then its probes target declared ports."""
+        validate_probes_target_declared_ports(deployment=trustyai_workload_operator_deployment)
