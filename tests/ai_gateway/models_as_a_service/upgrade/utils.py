@@ -450,7 +450,7 @@ def wait_for_legacy_maas_prefixed_networking_deleted(
     Raises:
         TimeoutError: If legacy networking children for ``model_name`` are still present.
     """
-    for _sample in TimeoutSampler(
+    for is_absent in TimeoutSampler(
         wait_timeout=timeout,
         sleep=5,
         func=legacy_maas_networking_absent,
@@ -458,12 +458,55 @@ def wait_for_legacy_maas_prefixed_networking_deleted(
         model_name=model_name,
         namespace=namespace,
     ):
-        if legacy_maas_networking_absent(client=client, model_name=model_name, namespace=namespace):
+        if is_absent:
             return
 
+    # Provide diagnostic info about what resources are still present
+    diagnostic_msg = _diagnose_legacy_networking_cleanup_failure(client, model_name, namespace)
     raise TimeoutError(
-        f"Legacy networking for model '{model_name}' in namespace '{namespace}' still present after {timeout}s"
+        f"Inference controller did not clean up legacy networking for model '{model_name}' in namespace '{namespace}' after {timeout}s. "
+        f"This indicates the inference controller's supersede logic is not deleting maas-* prefixed resources. "
+        f"Remaining resources:\n{diagnostic_msg}"
     )
+
+
+def _diagnose_legacy_networking_cleanup_failure(
+    client: DynamicClient,
+    model_name: str,
+    namespace: str,
+) -> str:
+    """Gather diagnostic info about which legacy networking resources are still present.
+
+    Args:
+        client: Kubernetes dynamic client.
+        model_name: Legacy ExternalModel name.
+        namespace: Namespace to inspect.
+
+    Returns:
+        Diagnostic message listing remaining resources.
+    """
+    diagnostics = []
+
+    # Check HTTPRoutes
+    for httproute in legacy_owned_resources(client=client, resource_class=HTTPRoute, namespace=namespace, model_name=model_name):
+        diagnostics.append(f"  - HTTPRoute: {httproute.name} (owned by legacy ExternalModel)")
+
+    # Check Services
+    for service in legacy_owned_resources(client=client, resource_class=Service, namespace=namespace, model_name=model_name):
+        diagnostics.append(f"  - Service: {service.name} (owned by legacy ExternalModel)")
+
+    # Check ServiceEntries
+    for service_entry in legacy_owned_resources(client=client, resource_class=ServiceEntry, namespace=namespace, model_name=model_name):
+        diagnostics.append(f"  - ServiceEntry: {service_entry.name} (owned by legacy ExternalModel)")
+
+    # Check DestinationRules
+    for dr in legacy_owned_resources(client=client, resource_class=DestinationRule, namespace=namespace, model_name=model_name):
+        diagnostics.append(f"  - DestinationRule: {dr.name} (owned by legacy ExternalModel)")
+
+    if not diagnostics:
+        return "No legacy-owned resources found, but legacy_maas_networking_absent() is still returning False. Check controller logs."
+
+    return "\n".join(diagnostics)
 
 
 def owner_ref_is_legacy_external_model(owner_ref: Any, model_name: str) -> bool:
