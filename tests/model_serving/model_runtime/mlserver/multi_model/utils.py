@@ -66,7 +66,12 @@ def append_env_to_serving_runtime(
             existing_env.append(var)
 
     containers[0]["env"] = existing_env
-    runtime.update(resource_dict={"spec": {"containers": [dict(c) for c in containers]}})
+    runtime.update(
+        resource_dict={
+            "metadata": {"name": runtime.name, "namespace": runtime.namespace},
+            "spec": {"containers": containers},
+        }
+    )
 
 
 def record_pod_image(pod: Pod) -> dict[str, str]:
