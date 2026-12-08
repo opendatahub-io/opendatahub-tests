@@ -8,12 +8,11 @@ from tests.model_serving.model_server.kserve.storage.s3.constants import (
     MINIO_CONNECTION_DATA_CONNECTION_CONFIG,
     MINIO_INFERENCE_CONFIG,
     MINIO_RUNTIME_CONFIG,
+    MODEL_ENV_VARIABLES,
 )
 from tests.model_serving.model_server.kserve.storage.utils import assert_isvc_s3_fully_injected
 from utilities.constants import KServeDeploymentType, MinIo
 from utilities.inference_utils import create_isvc
-
-MODEL_ENV_VARIABLES = [{"name": key, "value": value} for key, value in MINIO_INFERENCE_CONFIG["env-vars"].items()]
 
 pytestmark = [pytest.mark.smoke]
 

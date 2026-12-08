@@ -17,3 +17,6 @@ MINIO_INFERENCE_CONFIG = {
     "model-dir": "serving/modelmesh/onnx/mnist.onnx",
     "env-vars": {"MLSERVER_MODEL_URI": "/mnt/models/mnist.onnx"},
 }
+# Shared by the s3 smoke and connection-update tests: env vars the model needs to
+# load the MinIO example-models MNIST object (see MINIO_INFERENCE_CONFIG above).
+MODEL_ENV_VARIABLES = [{"name": key, "value": value} for key, value in MINIO_INFERENCE_CONFIG["env-vars"].items()]

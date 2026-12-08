@@ -43,7 +43,7 @@ pytestmark = [
                 "deployment-mode": KServeDeploymentType.RAW_DEPLOYMENT,
                 "gpu-count": 1,
             },
-            id="mlserver-gpu-raw-deployment",
+            id="test_mlserver_gpu_raw_deployment",
         ),
     ],
     indirect=True,

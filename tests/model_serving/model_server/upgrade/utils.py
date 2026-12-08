@@ -62,21 +62,36 @@ def _isvc_model_format(inference_service: InferenceService) -> str:
 
 
 def get_upgrade_isvc_inference_config(inference_service: InferenceService) -> dict[str, Any]:
-    """Return the inference config matching the ISVC's deployed model.
+    """Return the inference config matching the ISVC's storage URI and model format.
+
+    The storage URI is checked before the model format: on the base branch, the ModelCar
+    ISVCs in ``model_car_inference_service_fixture`` and ``metrics_inference_service_fixture``
+    were created on the OVMS_KSERVE runtime with ``storage_uri=ModelCarImage.MNIST_8_1``, so
+    they report ``openvino_ir`` while the base lanes sent them the MNIST payload — the URI
+    check must win so post-upgrade runs keep using the MNIST payload for those ISVCs.
 
     Upgrade lanes re-run inference against ISVCs created by the pre-upgrade run. During the
     OVMS-to-MLServer migration window, pre-upgrade release branches still deploy ``openvino_ir``
     models served by OVMS, while this branch deploys ONNX models served by MLServer. Selecting
-    the payload by the ISVC's actual model (format plus storage URI) keeps post-upgrade
+    the payload by the ISVC's actual model (storage URI plus format) keeps post-upgrade
     verification working for both: the S3 MNIST ONNX model takes the MNIST payload, while the
-    ``MLSERVER_ONNX`` ModelCar is a ResNet-50 image whose payload differs. Remove the
-    ``openvino_ir`` branch once the oldest supported pre-upgrade branch deploys MLServer
-    (see RHOAIENG-95304).
+    ``MLSERVER_ONNX`` ModelCar is a ResNet-50 image whose payload differs, and only non-ModelCar
+    ``openvino_ir`` ISVCs take the OpenVINO/KServe payload. Remove the ``openvino_ir`` branch
+    once the oldest supported pre-upgrade branch deploys MLServer (see RHOAIENG-95304).
+
+    Args:
+        inference_service: ISVC created by the pre-upgrade lane run.
+
+    Returns:
+        The inference config whose payload matches the ISVC's model.
     """
+    storage_uri = inference_service.instance.spec.predictor.model.storageUri
+    if storage_uri == ModelCarImage.MNIST_8_1:
+        return ONNX_INFERENCE_CONFIG
+    if storage_uri == ModelCarImage.MLSERVER_ONNX:
+        return ONNX_RESNET50_INFERENCE_CONFIG
     if _isvc_model_format(inference_service) == ModelAndFormat.OPENVINO_IR:
         return OPENVINO_KSERVE_INFERENCE_CONFIG
-    if inference_service.instance.spec.predictor.model.storageUri == ModelCarImage.MLSERVER_ONNX:
-        return ONNX_RESNET50_INFERENCE_CONFIG
     return ONNX_INFERENCE_CONFIG
 
 
@@ -86,6 +101,12 @@ def get_upgrade_isvc_metrics_query(inference_service: InferenceService) -> str:
     OVMS exposes ``ovms_requests_success`` (label ``name``), MLServer exposes
     ``model_infer_request_success_total`` (label ``model``). Both are scraped through the
     per-ISVC metrics ServiceMonitor which adds the ``namespace`` label.
+
+    Args:
+        inference_service: ISVC created by the pre-upgrade lane run.
+
+    Returns:
+        The Prometheus success-counter query for the ISVC's serving runtime.
     """
     if _isvc_model_format(inference_service) == ModelAndFormat.OPENVINO_IR:
         return f'ovms_requests_success{{namespace="{inference_service.namespace}", name="{inference_service.name}"}}'
@@ -100,6 +121,12 @@ def get_upgrade_modelcar_storage_uri(inference_service: InferenceService) -> str
 
     Pre-migration branches deployed the OpenVINO MNIST ModelCar (``openvino`` model format);
     this branch deploys the MLServer-compatible ResNet-50 ONNX ModelCar.
+
+    Args:
+        inference_service: ISVC created by the pre-upgrade lane run.
+
+    Returns:
+        The ModelCar storage URI that matches the ISVC's deployed model.
     """
     if _isvc_model_format(inference_service) == ModelAndFormat.OPENVINO_IR:
         return ModelCarImage.MNIST_8_1

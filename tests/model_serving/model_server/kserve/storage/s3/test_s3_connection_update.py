@@ -8,6 +8,7 @@ from tests.model_serving.model_server.kserve.storage.s3.constants import (
     MINIO_CONNECTION_DATA_CONNECTION_CONFIG,
     MINIO_INFERENCE_CONFIG,
     MINIO_RUNTIME_CONFIG,
+    MODEL_ENV_VARIABLES,
 )
 from tests.model_serving.model_server.kserve.storage.utils import (
     assert_isvc_connection_cleared,
@@ -22,8 +23,6 @@ from tests.model_serving.model_server.utils import (
 from utilities.constants import KServeDeploymentType, MinIo, Protocols, Timeout
 from utilities.inference_utils import Inference, create_isvc
 from utilities.manifests.onnx import ONNX_INFERENCE_CONFIG
-
-MODEL_ENV_VARIABLES = [{"name": key, "value": value} for key, value in MINIO_INFERENCE_CONFIG["env-vars"].items()]
 
 pytestmark = [pytest.mark.tier1, pytest.mark.rawdeployment, pytest.mark.minio]
 
