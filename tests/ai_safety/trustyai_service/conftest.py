@@ -48,6 +48,7 @@ from tests.ai_safety.trustyai_service.utils import (
     create_isvc_getter_token_secret,
     create_standalone_mariadb,
     create_trustyai_service,
+    wait_for_trustyai_service_ready,
 )
 from utilities.constants import (
     MARIADB,
@@ -98,6 +99,7 @@ def trustyai_service(
 
     if pytestconfig.option.post_upgrade:
         trustyai_service = TrustyAIService(**tais_kwargs)
+        wait_for_trustyai_service_ready(client=admin_client, namespace=model_namespace.name, name=trustyai_service.name)
         yield trustyai_service
         trustyai_service.clean_up()
     else:
