@@ -68,8 +68,11 @@ def model_cache_job_namespace(*, client: DynamicClient, applications_namespace: 
 
 
 def resource_instance_to_dict(*, resource: Resource) -> dict[str, Any]:
-    """Return the wrapper's live object as a plain ``dict``."""
-    resource.get()
+    """Return the wrapper's live object as a plain ``dict``.
+
+    ``Resource.instance`` re-reads the object from the API, so no explicit
+    ``get()`` call is needed (and ``get()`` is a classmethod that requires a client).
+    """
     inst = resource.instance
     if hasattr(inst, "to_dict"):
         return inst.to_dict()
@@ -307,7 +310,6 @@ def assert_llmisvc_uses_cached_pvc(
     label/annotation that the LLMISVC defaulting webhook sets on the CR itself. Verify
     both the CR-level markers and the resulting workload Pod volume mount.
     """
-    llmisvc.get()
     meta = llmisvc.instance.metadata
     labels = (meta.labels or {}) if meta else {}
     annotations = (meta.annotations or {}) if meta else {}
