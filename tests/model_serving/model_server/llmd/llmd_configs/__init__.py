@@ -9,6 +9,7 @@ from .config_fast_image import (
 from .config_kv_cache_offload import KvCacheCpuOffloadConfig, KvCacheDiskOffloadConfig
 from .config_models import (
     GraniteHfSpyreConfig,
+    GraniteHfSpyreNoSchedulerConfig,
     Qwen3MoeDummyGpuConfig,
     TinyLlamaHfConfig,
     TinyLlamaHfConnectionConfig,
@@ -31,6 +32,7 @@ from .config_singlenode_prefill_decode import SingleNodePrefillDecodeConfig
 __all__ = [
     "EstimatedPrefixCacheConfig",
     "GraniteHfSpyreConfig",
+    "GraniteHfSpyreNoSchedulerConfig",
     "KvCacheCpuOffloadConfig",
     "KvCacheDiskOffloadConfig",
     "LLMISvcConfig",

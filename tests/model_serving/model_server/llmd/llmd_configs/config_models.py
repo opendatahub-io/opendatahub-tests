@@ -169,6 +169,16 @@ class GraniteHfSpyreConfig(GpuConfig):
         }
 
 
+class GraniteHfSpyreNoSchedulerConfig(GraniteHfSpyreConfig):
+    """Granite 3.3 8B Instruct via HuggingFace on IBM Spyre without an LLM-d scheduler."""
+
+    name = "llmisvc-granite-hf-spyre-no-scheduler"
+
+    @classmethod
+    def router_config(cls):
+        return {"route": {}}
+
+
 class TinyLlamaS3GpuConfig(GpuConfig):
     """TinyLlama via S3 bucket, GPU inference."""
 
