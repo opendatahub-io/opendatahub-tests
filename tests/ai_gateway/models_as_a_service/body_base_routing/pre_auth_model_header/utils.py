@@ -678,8 +678,7 @@ def _verify_bbr_praxis_extproc_plugins_configmap_content(
             f"found: {post_auth_filter_names!r}"
         )
     LOGGER.info(
-        f"Praxis post-auth extproc verified in '{post_auth_configmap_key}' "
-        f"(filters={post_auth_filter_names!r})"
+        f"Praxis post-auth extproc verified in '{post_auth_configmap_key}' (filters={post_auth_filter_names!r})"
     )
 
     pre_auth_filter_names = _praxis_filter_names(pre_auth_config)
