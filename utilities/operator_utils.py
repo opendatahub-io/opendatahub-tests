@@ -3,7 +3,6 @@ from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError, ResourceNotUniqueError
 from ocp_resources.cluster_service_version import ClusterServiceVersion
 from ocp_resources.namespace import Namespace
-from ocp_resources.operator import Operator
 from ocp_resources.operator_group import OperatorGroup
 from ocp_resources.subscription import Subscription
 from pytest_testconfig import config as py_config
@@ -87,18 +86,23 @@ def uninstall_operator(
     csv_name = None
     subscription = Subscription(client=admin_client, name=name, namespace=operator_namespace)
     if subscription.exists:
-        csv_name = subscription.instance.status.installedCSV
+        status = subscription.instance.status
+        csv_name = status.installedCSV if status else None
         subscription.clean_up()
 
     OperatorGroup(client=admin_client, name=name, namespace=operator_namespace).clean_up()
 
-    if clean_up_namespace:
-        for operator in Operator.get(client=admin_client):
-            if operator.name.startswith(name):
-                namespace = Namespace(client=admin_client, name=operator_namespace or name.rsplit(".", maxsplit=1)[-1])
-                if namespace.exists:
-                    namespace.clean_up()
-
     if csv_name:
         csv = ClusterServiceVersion(client=admin_client, namespace=operator_namespace, name=csv_name)
-        csv.wait_deleted(timeout=timeout) if clean_up_namespace else csv.clean_up(wait=True)
+        if clean_up_namespace:
+            csv.wait_deleted(timeout=timeout)
+        else:
+            csv.clean_up(wait=True)
+
+    if clean_up_namespace:
+        # Delete the namespace from ``operator_namespace`` directly: an earlier OLM-driven
+        # teardown can leave no ``Operator`` resource to iterate over, and the namespace
+        # must not survive the uninstall just because nothing matched ``name``.
+        namespace = Namespace(client=admin_client, name=operator_namespace)
+        if namespace.exists:
+            namespace.clean_up()
