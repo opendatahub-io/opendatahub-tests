@@ -474,10 +474,12 @@ def get_llm_inference_url(llm_service: LLMInferenceService) -> str:
     Returns:
         str: Base URL to which callers append /v1/chat/completions etc.
     """
-    if is_disconnected_cluster(client=llm_service.client):
-        return _get_disconnected_inference_url(llm_service=llm_service)
-
     status = llm_service.instance.status or {}
+
+    if is_disconnected_cluster(client=llm_service.client) or _is_cluster_internal_url_with_gateway_route(
+        llm_service=llm_service, url=status.get("url")
+    ):
+        return _get_disconnected_inference_url(llm_service=llm_service)
 
     if status.get("url"):
         url = status["url"]
@@ -493,6 +495,21 @@ def get_llm_inference_url(llm_service: LLMInferenceService) -> str:
     raise ValueError(
         f"No inference URL found for LLMInferenceService {llm_service.name}. Status: {json.dumps(status, indent=2)}"
     )
+
+
+def _is_cluster_internal_url_with_gateway_route(llm_service: LLMInferenceService, url: str | None) -> bool:
+    """True when status.url is only resolvable in-cluster (no LoadBalancer) but the gateway Route exists.
+
+    Clusters such as bare-metal ppc64le expose the gateway as a ClusterIP service, so the
+    ``*.svc.cluster.local`` status.url is unreachable from a test runner outside the cluster.
+    """
+    if not url or ".svc.cluster.local" not in url:
+        return False
+    return Route(
+        client=llm_service.client,
+        name=LLMDGateway.DEFAULT_NAME,
+        namespace=LLMDGateway.DEFAULT_NAMESPACE,
+    ).exists
 
 
 def _get_disconnected_inference_url(llm_service: LLMInferenceService) -> str:

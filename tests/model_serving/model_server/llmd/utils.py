@@ -23,7 +23,7 @@ from pyhelper_utils.shell import run_command
 from timeout_sampler import TimeoutExpiredError, retry
 from urllib3.exceptions import HTTPError
 
-from tests.model_serving.model_server.llmd.constants import LLMD_TESTS_SUPPORTED_ACCELERATORS
+from tests.model_serving.model_server.llmd.constants import LLMD_TESTS_DETECTED_ACCELERATORS
 from tests.model_serving.model_server.utils import assert_service_account_exists, wait_for_cleared_predicate
 from utilities.certificates_utils import get_ca_bundle
 from utilities.constants import Timeout
@@ -52,7 +52,7 @@ def detect_accelerators(client: DynamicClient) -> list[dict[str, Any]]:
         allocatable = node.instance.status.allocatable or {}
         node_accelerators = {
             resource: int(allocatable[resource])
-            for resource in LLMD_TESTS_SUPPORTED_ACCELERATORS
+            for resource in LLMD_TESTS_DETECTED_ACCELERATORS
             if int(allocatable.get(resource, 0)) > 0
         }
         if node_accelerators:

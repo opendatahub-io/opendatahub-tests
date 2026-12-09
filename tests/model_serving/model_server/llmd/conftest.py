@@ -14,6 +14,7 @@ from ocp_resources.data_science_cluster import DataScienceCluster
 from ocp_resources.deployment import Deployment
 from ocp_resources.gateway import Gateway
 from ocp_resources.namespace import Namespace
+from ocp_resources.node import Node
 from ocp_resources.resource import Resource
 from ocp_resources.role import Role
 from ocp_resources.role_binding import RoleBinding
@@ -107,11 +108,18 @@ def llmd_health_check(
         LOGGER.info("Skipping LLMD health gate because selected tests include component_health marker")
         return
 
+    # RHCL (Kuadrant) and LWS are not available on ppc64le, so their checks are skipped there.
+    skip_rhcl_and_lws = _is_ppc64le_cluster(admin_client=admin_client)
+    if skip_rhcl_and_lws:
+        LOGGER.info("ppc64le cluster detected, skipping RHCL (DSC dependencies, Kuadrant) and LWS health checks")
+
     checks: list[HealthCheckResult] = []
-    checks.extend(_check_llmd_dsc_dependencies(dsc_resource=dsc_resource))
+    if not skip_rhcl_and_lws:
+        checks.extend(_check_llmd_dsc_dependencies(dsc_resource=dsc_resource))
     checks.extend(_check_llmd_controller_deployments(admin_client=admin_client))
-    checks.extend(_check_llmd_lws_operator(admin_client=admin_client))
-    checks.extend(_check_llmd_kuadrant(admin_client=admin_client))
+    if not skip_rhcl_and_lws:
+        checks.extend(_check_llmd_lws_operator(admin_client=admin_client))
+        checks.extend(_check_llmd_kuadrant(admin_client=admin_client))
 
     passed, report = _format_health_report(checks=checks)
     if passed:
@@ -119,6 +127,18 @@ def llmd_health_check(
     else:
         LOGGER.error(report)
         pytest.xfail(report)
+
+
+def _is_ppc64le_cluster(admin_client: DynamicClient) -> bool:
+    """Return True if any cluster node reports the ppc64le architecture.
+
+    Args:
+        admin_client: Kubernetes dynamic client with cluster-admin privileges.
+
+    Returns:
+        True if at least one node has ``status.nodeInfo.architecture == "ppc64le"``.
+    """
+    return any(node.instance.status.nodeInfo.architecture == "ppc64le" for node in Node.get(client=admin_client))
 
 
 def _check_llmd_dsc_dependencies(dsc_resource: Resource) -> list[HealthCheckResult]:

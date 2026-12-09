@@ -7,6 +7,10 @@ from utilities.constants import Labels
 # List of accelerators supported by llm-d tests
 LLMD_TESTS_SUPPORTED_ACCELERATORS = (Labels.Nvidia.NVIDIA_COM_GPU, Labels.ROCm.ROCM_GPU)
 
+# Accelerators the node scan reports. Spyre is detected here but only used by configs that
+# list it explicitly in ``supported_accelerators`` (e.g. TinyLlamaOciSpyreConfig).
+LLMD_TESTS_DETECTED_ACCELERATORS = (*LLMD_TESTS_SUPPORTED_ACCELERATORS, Labels.Spyre.SPYRE_COM_GPU)
+
 # DSC status condition that gates LLMD test execution
 LLMD_DSC_CONDITION: str = "KserveLLMInferenceServiceDependencies"
 

@@ -40,6 +40,7 @@ class ModelName:
     # LLM Models
     QWEN: str = "Qwen"
     TINYLLAMA: str = "TinyLlama"
+    GRANITE_3_3_8B_INSTRUCT: str = "granite-3.3-8b-instruct"
 
 
 class ModelAndFormat:
@@ -363,6 +364,7 @@ class ModelStorage:
         TINYLLAMA: str = "hf://TinyLlama/TinyLlama-1.1B-Chat-v1.0"
         OPT125M: str = "hf://facebook/opt-125m"
         QWEN_7B_INSTRUCT: str = "hf://Qwen/Qwen2.5-7B-Instruct"
+        GRANITE_3_3_8B_INSTRUCT: str = "hf://ibm-granite/granite-3.3-8b-instruct"
 
 
 class OCIRegistry:

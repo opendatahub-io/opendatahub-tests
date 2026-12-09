@@ -14,6 +14,7 @@ from tests.model_serving.model_server.llmd.utils import (
 from tests.model_serving.model_server.utils import (
     CONNECTION_PATH_ANNOTATION,
     CONNECTIONS_ANNOTATION,
+    get_worker_architecture,
     is_arm64_cluster,
     skip_test,
 )
@@ -211,7 +212,7 @@ class CpuConfig(LLMISvcConfig):
     def build(cls, client: DynamicClient) -> type:
         """Resolve all cluster-dependent CPU configuration.
 
-        1. Skip on ARM64 clusters, where llm-d CPU inference is unsupported.
+        1. Skip on ARM64 and ppc64le clusters, where llm-d CPU inference is not enabled.
         2. Skip on disconnected clusters when the model storage is HuggingFace.
         3. Resolve the matching CPU ``LLMInferenceServiceConfig`` CR (base_refs).
         4. Return a derived config class with ``base_refs`` bound.
@@ -220,6 +221,9 @@ class CpuConfig(LLMISvcConfig):
 
         if is_arm64_cluster(client=client):
             skip_test(reason="llm-d CPU inference is not supported on arm64 clusters")
+
+        if get_worker_architecture(client=client) == "ppc64le":
+            skip_test(reason="llm-d CPU-only tests are not enabled on ppc64le clusters yet")
 
         if cls.storage_uri.startswith("hf://") and is_disconnected_cluster(client=client):
             skip_test(reason="HuggingFace storage not available on disconnected clusters")
