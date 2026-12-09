@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -686,8 +687,11 @@ def verify_legacy_migration_inference(
     gateway_url = base_url.removesuffix("/maas-api")
     url = f"{gateway_url}/{namespace}/{LEGACY_MIGRATION_MODEL_NAME}/v1/chat/completions"
 
-    def request_receipt() -> requests.Response:
-        return session.post(
+    last_status = None
+
+    def request_receipt() -> dict[str, Any] | None:
+        nonlocal last_status
+        with session.post(
             url=url,
             headers=build_maas_headers(token=api_key),
             json={
@@ -695,18 +699,36 @@ def verify_legacy_migration_inference(
                 "messages": [{"role": "user", "content": nonce}],
                 "max_tokens": 32,
             },
+            verify=os.environ.get("REQUESTS_CA_BUNDLE") or True,
             timeout=30,
-        )
+        ) as response:
+            last_status = response.status_code
+            if last_status != 200:
+                return None
+            try:
+                content = response.json()["choices"][0]["message"]["content"]
+                return json.loads(content)
+            except ValueError, KeyError, IndexError, TypeError:
+                raise AssertionError("Inference did not return a valid upstream receipt") from None
 
-    for response in TimeoutSampler(wait_timeout=300, sleep=5, func=request_receipt):
-        if response.status_code == 200:
-            break
-    assert response.status_code == 200, f"Inference failed with HTTP {response.status_code}"
     try:
-        content = response.json()["choices"][0]["message"]["content"]
-        receipt = json.loads(content)
-    except ValueError, KeyError, IndexError, TypeError:
-        raise AssertionError("Inference did not return a valid upstream receipt") from None
+        for receipt in TimeoutSampler(
+            wait_timeout=300,
+            sleep=5,
+            func=request_receipt,
+            exceptions_dict={
+                requests.ConnectionError: [lambda error: not isinstance(error, requests.exceptions.SSLError)],
+                requests.Timeout: [],
+            },
+        ):
+            if receipt is not None:
+                break
+    except TimeoutExpiredError as error:
+        if isinstance(error.last_exp, requests.exceptions.SSLError):
+            raise AssertionError("Gateway TLS certificate verification failed") from None  # noqa: TRY004
+        if last_status == 200:
+            raise AssertionError("Inference did not return a valid upstream receipt") from None
+        raise AssertionError(f"Inference did not become ready; last HTTP status: {last_status}") from None
     assert receipt == {"provider": endpoint, "nonce": nonce}, "Inference returned an unexpected upstream receipt"
 
 

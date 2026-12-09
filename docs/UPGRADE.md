@@ -81,9 +81,12 @@ received target model and provider credential and returns a request-specific
 receipt. Post-upgrade inference reuses the client key minted before upgrade;
 its lifetime is 30 hours. The provider Secret's UID and credential digest are
 also compared with the pre-upgrade baseline. The post-upgrade run requires the
-original upstream and Secrets and does not recreate them. Rerun the pre-upgrade
-phase on the source environment when adopting these checks; older baselines do
-not contain the credential snapshot or persisted client key.
+original upstream and Secrets and does not recreate them. Older baselines do
+not contain the credential snapshot or persisted client key. When adopting these
+checks, start on a fresh source cluster, or remove only the previous migration
+suite's namespace before running a new pre-upgrade phase on the source release.
+Keep all resources from that new run intact for the post-upgrade phase. Simply
+rerunning pre-upgrade against an existing baseline is not supported.
 
 These checks verify inference before and after upgrade. They do not measure
 traffic continuity during the upgrade or impose a downtime SLA.
@@ -110,8 +113,12 @@ The separate, optional image-update case checks two-tenant access before and
 after replacing the processing image. It requires `PRAXIS_ROLLOUT_IMAGE` to name
 a different, compatible Praxis image pinned with `@sha256:`. Set that variable
 when generating the test image's OCI image manifest as well, so disconnected
-environments can mirror the selected image. The tests restore the original
-Deployment settings and wait for the restored deployments afterward.
+environments can mirror the selected image. Automatic manifest discovery supports
+only the registry prefixes listed in `scripts/generate_image_manifest.py`. For a
+private registry override, add that digest-pinned image to your mirror inventory
+manually and verify it is available in the disconnected cluster.
+The tests restore the original Deployment settings and wait for the restored
+deployments afterward.
 
 ## Workbench image survival (N-1)
 

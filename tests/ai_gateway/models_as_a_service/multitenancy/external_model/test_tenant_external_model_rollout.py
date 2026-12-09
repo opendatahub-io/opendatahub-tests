@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -14,6 +15,7 @@ import pytest
 import requests
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.deployment import Deployment
+from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
 from ocp_resources.secret import Secret
 
@@ -35,6 +37,7 @@ from tests.ai_gateway.models_as_a_service.praxis.utils import (
     legacy_ipp_pre_processing_deployment_name,
 )
 from tests.ai_gateway.models_as_a_service.upgrade.utils import legacy_migration_upstream
+from tests.ai_gateway.models_as_a_service.utils import verified_maas_session
 from utilities.constants import MAAS_GATEWAY_NAMESPACE
 from utilities.general import wait_for_deployment_rollout
 from utilities.logger import RedactedString
@@ -62,6 +65,7 @@ def _post_receipt(session: requests.Session, served: dict[str, Any], api_key: st
         url=served["url"],
         headers={"Authorization": f"Bearer {api_key or served['api_key']}"},
         json={"model": served["model"]["client_name"], "messages": [{"role": "user", "content": nonce}]},
+        verify=os.environ.get("REQUESTS_CA_BUNDLE") or True,
         timeout=(10, 10),
     )
     with response:
@@ -88,43 +92,42 @@ def _observe_stream(served: dict[str, Any], progress: Event, stop: Event) -> int
     nonce = uuid4().hex
     count = 0
     try:
-        with requests.Session() as session:
-            session.verify = os.environ.get("REQUESTS_CA_BUNDLE") or True
-            with session.post(
+        with (
+            verified_maas_session() as session,
+            session.post(
                 url=served["url"],
                 headers={"Authorization": f"Bearer {served['api_key']}"},
                 json={
                     "model": served["model"]["client_name"],
                     "messages": [{"role": "user", "content": nonce}],
                     "stream": True,
-                    "max_tokens": 600,
+                    "max_tokens": 1200,
                 },
                 stream=True,
                 timeout=(10, 15),
-            ) as response:
-                assert response.status_code == 200, f"Stream failed with HTTP {response.status_code}"
-                assert "text/event-stream" in response.headers.get("Content-Type", "")
-                for line in response.iter_lines(chunk_size=1, decode_unicode=True):
-                    if stop.is_set():
-                        return count
-                    if not line or not line.startswith("data: "):
-                        continue
-                    data = line.removeprefix("data: ")
-                    assert data != "[DONE]", "Active stream ended before rollout observation finished"
-                    try:
-                        receipt = json.loads(json.loads(data)["choices"][0]["delta"]["content"])
-                    except ValueError, KeyError, IndexError, TypeError:
-                        raise AssertionError("Stream returned an invalid upstream receipt") from None
-                    assert receipt == {"provider": served["endpoint"], "nonce": nonce, "sequence": count}, (
-                        "Stream switched provider or lost/reordered chunks"
-                    )
-                    count += 1
-                    progress.set()
+            ) as response,
+        ):
+            assert response.status_code == 200, f"Stream failed with HTTP {response.status_code}"
+            assert "text/event-stream" in response.headers.get("Content-Type", "")
+            for line in response.iter_lines(chunk_size=1, decode_unicode=True):
+                if not line or not line.startswith("data: "):
+                    continue
+                data = line.removeprefix("data: ")
+                assert data != "[DONE]", "Active stream ended before rollout observation finished"
+                try:
+                    receipt = json.loads(json.loads(data)["choices"][0]["delta"]["content"])
+                except ValueError, KeyError, IndexError, TypeError:
+                    raise AssertionError("Stream returned an invalid upstream receipt") from None
+                assert receipt == {"provider": served["endpoint"], "nonce": nonce, "sequence": count}, (
+                    "Stream switched provider or lost/reordered chunks"
+                )
+                count += 1
+                progress.set()
+                if stop.is_set():
+                    return count
     except requests.RequestException:
-        if not stop.is_set():
-            raise AssertionError("Active stream disconnected during rollout") from None
-    assert stop.is_set(), "Active stream closed before rollout observation finished"
-    return count
+        raise AssertionError("Active stream disconnected during rollout") from None
+    raise AssertionError("Active stream closed before rollout observation finished")
 
 
 @contextmanager
@@ -169,7 +172,25 @@ def _processor_rollout(
                     if PRAXIS_POST_PROCESSING_CONTAINER_CONFIG_ARG in (container.get("args") or [])
                 ]
                 assert len(processing) == 1, "Image update requires an identifiable processing container"
-                assert processing[0]["image"] != image, "Image update must use a different digest"
+                current_image = processing[0]["image"]
+                current_digests = (
+                    {current_image.rsplit("sha256:", 1)[-1]}
+                    if "@sha256:" in current_image
+                    else {
+                        status.imageID.rsplit("sha256:", 1)[-1]
+                        for pod in Pod.get(
+                            client=admin_client,
+                            namespace=deployment.namespace,
+                            label_selector=",".join(
+                                f"{key}={value}" for key, value in current["spec"]["selector"]["matchLabels"].items()
+                            ),
+                        )
+                        for status in (pod.instance.status.get("containerStatuses") or [])
+                        if status.name == processing[0]["name"] and "sha256:" in (status.get("imageID") or "")
+                    }
+                )
+                assert current_digests, "Cannot determine the running processing image digest"
+                assert image.rsplit("sha256:", 1)[-1] not in current_digests, "Image update must use a different digest"
                 template["spec"] = {
                     "containers": [
                         {**container, "image": image} if container["name"] == processing[0]["name"] else container
@@ -177,21 +198,38 @@ def _processor_rollout(
                     ]
                 }
             patches[deployment] = {"spec": {"template": template}}
+    editors = []
     try:
-        with ResourceEditor(patches=patches):
-            for deployment, generation in generations.items():
-                wait_for_deployment_rollout(deployment=deployment, previous_generation=generation)
-                if image is not None:
-                    containers = deployment.instance.spec.template.spec.containers
-                    assert any(
-                        container.image == image
-                        and PRAXIS_POST_PROCESSING_CONTAINER_CONFIG_ARG in (container.args or [])
-                        for container in containers
-                    ), "Controller replaced the requested processing image"
-            yield
-    finally:
+        for deployment, patch in patches.items():
+            editor = ResourceEditor(patches={deployment: patch})
+            # Register before applying: an update can fail after reaching the API.
+            editors.append((deployment, editor))
+            editor.update(backup_resources=True)
         for deployment, generation in generations.items():
             wait_for_deployment_rollout(deployment=deployment, previous_generation=generation)
+            if image is not None:
+                containers = deployment.instance.spec.template.spec.containers
+                assert any(
+                    container.image == image and PRAXIS_POST_PROCESSING_CONTAINER_CONFIG_ARG in (container.args or [])
+                    for container in containers
+                ), "Controller replaced the requested processing image"
+        yield
+    finally:
+        primary_error = sys.exception()
+        cleanup_errors = []
+        for deployment, editor in reversed(editors):
+            try:
+                generation = deployment.instance.metadata.generation
+                if generation > generations[deployment]:
+                    editor.restore()
+                    wait_for_deployment_rollout(deployment=deployment, previous_generation=generation)
+            except Exception as error:  # noqa: BLE001 -- attempt all restorations and preserve the primary error
+                cleanup_errors.append(error)
+        if cleanup_errors:
+            if primary_error is not None:
+                primary_error.add_note(f"Restoring processor deployments also failed ({len(cleanup_errors)} errors)")
+            else:
+                raise ExceptionGroup("Failed to restore processor deployments", cleanup_errors)
 
 
 def _assert_inference(session: requests.Session, served: dict[str, Any]) -> None:
@@ -217,17 +255,39 @@ def _assert_tenant_access(session: requests.Session, models: list[dict[str, Any]
         assert foreign_status == 403, f"Foreign tenant key returned HTTP {foreign_status}, expected 403"
 
 
+def _wait_for_baseline(session: requests.Session, models: list[dict[str, Any]], isolation: bool = True) -> None:
+    """Wait for baseline routing, retrying transient transport failures but never certificate errors.
+
+    Args:
+        session: HTTP session used for inference requests.
+        models: Models whose initial readiness should be checked.
+        isolation: Also check foreign-key rejection when using two tenants.
+    """
+
+    def check() -> None:
+        try:
+            if isolation:
+                _assert_tenant_access(session=session, models=models)
+            else:
+                _assert_inference(session=session, served=models[0])
+        except requests.exceptions.SSLError:
+            raise
+        except requests.ConnectionError, requests.Timeout:
+            raise AssertionError("Baseline inference transport is not ready") from None
+
+    wait_until(check=check, timeout=TENANT_EXTERNAL_MODEL_READY_TIMEOUT, what="baseline tenant inference")
+
+
 @pytest.fixture(scope="class")
 def rollout_models(
     admin_client: DynamicClient,
     request: pytest.FixtureRequest,
     tenant_external_model_tenants: dict[str, dict[str, str]],
-    request_session_http: requests.Session,
     current_client_token: str,
 ) -> Generator[list[dict[str, Any]], Any, Any]:
     """Tenant models backed by independently credentialed, streaming TLS upstreams."""
     models = []
-    with ExitStack() as stack, ExitStack() as access_stack:
+    with verified_maas_session() as session, ExitStack() as stack, ExitStack() as access_stack:
         tenant_count = getattr(request, "param", {}).get("tenant_count", 2)
         cases = list(tenant_external_model_tenants.values())[:tenant_count]
         for case in cases:
@@ -275,7 +335,7 @@ def rollout_models(
             access = access_stack.enter_context(
                 cm=serve_external_model_in_tenant(
                     admin_client=admin_client,
-                    request_session_http=request_session_http,
+                    request_session_http=session,
                     ocp_token=current_client_token,
                     tenant=case,
                     model_name=model["name"],
@@ -348,11 +408,7 @@ class TestPayloadProcessorRollout:
     ) -> None:
         """Given an active stream, when processors restart, then the same stream continues in order."""
         served = rollout_models[0]
-        wait_until(
-            check=lambda: _assert_inference(session=request_session_http, served=served),
-            timeout=TENANT_EXTERNAL_MODEL_READY_TIMEOUT,
-            what="baseline tenant inference",
-        )
+        _wait_for_baseline(session=request_session_http, models=rollout_models, isolation=False)
         progress = Event()
         stop = Event()
         with ThreadPoolExecutor(max_workers=1) as executor:
@@ -362,6 +418,8 @@ class TestPayloadProcessorRollout:
                 with _processor_rollout(admin_client=admin_client, models=rollout_models, target=target):
                     progress.clear()
                     assert progress.wait(timeout=15), "The original stream stopped after restart"
+                    progress.clear()
+                    assert progress.wait(timeout=15), "The original stream did not sustain progress after restart"
                     assert not stream.done(), "The original stream ended during restart"
                     stop.set()
             finally:
@@ -375,11 +433,7 @@ class TestPayloadProcessorRollout:
         request_session_http: requests.Session,
     ) -> None:
         """Given two tenants, when both processors restart, then inference and tenant isolation still work."""
-        wait_until(
-            check=lambda: _assert_tenant_access(session=request_session_http, models=rollout_models),
-            timeout=TENANT_EXTERNAL_MODEL_READY_TIMEOUT,
-            what="baseline tenant access",
-        )
+        _wait_for_baseline(session=request_session_http, models=rollout_models)
         with _processor_rollout(admin_client=admin_client, models=rollout_models, target="both"):
             _assert_tenant_access(session=request_session_http, models=rollout_models)
 
@@ -392,11 +446,7 @@ class TestPayloadProcessorRollout:
     ) -> None:
         """Given two tenants, when the processing image changes, then inference and tenant isolation still work."""
         assert re.fullmatch(r".+@sha256:[0-9a-f]{64}", PRAXIS_ROLLOUT_IMAGE), "Supply a digest-pinned Praxis image"
-        wait_until(
-            check=lambda: _assert_tenant_access(session=request_session_http, models=rollout_models),
-            timeout=TENANT_EXTERNAL_MODEL_READY_TIMEOUT,
-            what="baseline tenant access",
-        )
+        _wait_for_baseline(session=request_session_http, models=rollout_models)
         with _processor_rollout(
             admin_client=admin_client, models=rollout_models, target="processing", image=PRAXIS_ROLLOUT_IMAGE
         ):

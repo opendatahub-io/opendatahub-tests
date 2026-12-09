@@ -35,7 +35,8 @@ class MigrationUpstreamHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         try:
-            for sequence in range(600):
+            # Cover two sequential 240s rollout waits plus stream observation.
+            for sequence in range(1200):
                 receipt = json.dumps({"provider": os.environ["PROVIDER_ID"], "nonce": nonce, "sequence": sequence})
                 chunk = {
                     "id": "chatcmpl-migration-stream",
@@ -100,5 +101,6 @@ if __name__ == "__main__":
     server = ThreadingHTTPServer(("0.0.0.0", 8443), MigrationUpstreamHandler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(certfile="/etc/tls/tls.crt", keyfile="/etc/tls/tls.key")
-    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    # Handshake in the worker, where the handler's socket timeout applies.
+    server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     server.serve_forever()

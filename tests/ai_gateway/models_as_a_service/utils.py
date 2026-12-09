@@ -240,6 +240,18 @@ def host_from_ingress_domain(client) -> str:
 
 
 @contextmanager
+def verified_maas_session() -> Generator[requests.Session]:
+    """Yield an HTTP session that verifies the gateway certificate against the configured CA.
+
+    Yields:
+        A session using the configured CA bundle, or the default trusted CAs.
+    """
+    with requests.Session() as session:
+        session.verify = os.environ.get("REQUESTS_CA_BUNDLE") or True
+        yield session
+
+
+@contextmanager
 def maas_gateway_external_route(
     admin_client: DynamicClient,
     gateway: Gateway,
@@ -258,7 +270,39 @@ def maas_gateway_external_route(
     Yields:
         Control while the external Route is available.
     """
-    if any(route.instance.spec.host == hostname for route in Route.get(client=admin_client)):
+    existing_routes = [route for route in Route.get(client=admin_client) if route.instance.spec.host == hostname]
+    if existing_routes:
+        gateway_services = {
+            service.name
+            for service in Service.get(
+                client=admin_client,
+                namespace=gateway.namespace,
+                label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+            )
+        }
+        for route in existing_routes:
+            instance = route.instance.to_dict()
+            spec = instance["spec"]
+            admitted = any(
+                condition.get("type") == "Admitted" and condition.get("status") == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            )
+            backends = [
+                backend
+                for backend in [spec["to"], *spec.get("alternateBackends", [])]
+                if backend.get("weight", 100) > 0
+            ]
+            assert (
+                admitted
+                and backends
+                and route.namespace == gateway.namespace
+                and spec.get("path", "") in ("", "/")
+                and all(
+                    backend.get("kind", "Service") == "Service" and backend.get("name") in gateway_services
+                    for backend in backends
+                )
+            ), f"Conflicting Route {route.namespace}/{route.name} for MaaS hostname {hostname}"
         yield
         return
 

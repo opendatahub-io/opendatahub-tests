@@ -72,6 +72,7 @@ from tests.ai_gateway.models_as_a_service.utils import (
     create_api_key,
     get_default_maas_tenant,
     host_from_ingress_domain,
+    verified_maas_session,
 )
 from utilities.certificates_utils import router_ca_bundle_env
 from utilities.constants import MAAS_GATEWAY_NAME, MAAS_GATEWAY_NAMESPACE, ApiGroups
@@ -570,7 +571,6 @@ def legacy_migration_subscription(
 def legacy_migration_api_key(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    request_session_http: requests.Session,
     current_client_token: str,
     maas_upgrade_base_url: str,
     legacy_migration_namespace: Namespace,
@@ -605,14 +605,15 @@ def legacy_migration_api_key(
         namespace=MAAS_GATEWAY_NAMESPACE,
         timeout=300,
     )
-    response, body = create_api_key(
-        base_url=maas_upgrade_base_url,
-        ocp_user_token=current_client_token,
-        request_session_http=request_session_http,
-        api_key_name=secret_name,
-        subscription=legacy_migration_subscription.name,
-        expires_in="30h",
-    )
+    with verified_maas_session() as session:
+        response, body = create_api_key(
+            base_url=maas_upgrade_base_url,
+            ocp_user_token=current_client_token,
+            request_session_http=session,
+            api_key_name=secret_name,
+            subscription=legacy_migration_subscription.name,
+            expires_in="30h",
+        )
     assert_api_key_created_ok(resp=response, body=body, required_fields=("id", "key"))
     api_key = RedactedString(value=body["key"])
     with Secret(

@@ -166,10 +166,20 @@ class TestPostUpgradeLegacyExternalModelMigration:
 
     def test_provider_credential_preserved_after_upgrade(
         self,
+        require_inference_external_model_crd: None,
+        admin_client: DynamicClient,
+        legacy_migration_namespace: Namespace,
+        legacy_migration_inference_external_model: ExternalModel,
         legacy_migration_credential_secret: Secret,
         legacy_migration_baseline_fixture: LegacyMigrationBaseline,
     ) -> None:
         """Given a pre-upgrade provider credential, when migration finishes, then its Secret and value survive."""
+        verify_inference_external_model_programmed(external_model=legacy_migration_inference_external_model)
+        wait_for_legacy_maas_prefixed_networking_deleted(
+            client=admin_client,
+            model_name=legacy_migration_baseline_fixture["model_name"],
+            namespace=legacy_migration_namespace.name,
+        )
         verify_legacy_migration_credential(
             secret=legacy_migration_credential_secret,
             baseline=legacy_migration_baseline_fixture,
