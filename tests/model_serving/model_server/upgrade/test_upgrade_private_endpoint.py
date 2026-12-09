@@ -1,7 +1,12 @@
 import pytest
+import structlog
+from kubernetes.dynamic import DynamicClient
+from ocp_resources.inference_service import InferenceService
 
 from tests.model_serving.model_server.upgrade.utils import (
-    get_isvc_baseline,
+    capture_isvc_baseline,
+    load_resource_baseline,
+    save_baseline_to_configmap,
     verify_inference_generation,
     verify_isvc_internal_access,
     verify_isvc_pods_not_restarted_against_baseline,
@@ -16,8 +21,11 @@ from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
 
 pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_config")]
 
+LOGGER = structlog.get_logger(name=__name__)
+PRIVATE_ENDPOINT_UPGRADE_NAMESPACE = "upgrade-pvt-ep"
 
-@pytest.mark.usefixtures("capture_private_endpoint_upgrade_baseline")
+
+@pytest.mark.parametrize("model_server_upgrade_namespace", [PRIVATE_ENDPOINT_UPGRADE_NAMESPACE], indirect=True)
 class TestPreUpgradePrivateEndpoint:
     """Pre-upgrade tests for private endpoint (internal-only) model serving."""
 
@@ -57,9 +65,40 @@ class TestPreUpgradePrivateEndpoint:
             use_default_query=True,
         )
 
+    @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["private_endpoint_isvc_created"])
+    def test_save_private_endpoint_baseline(
+        self,
+        admin_client: DynamicClient,
+        private_endpoint_inference_service_fixture: InferenceService,
+    ) -> None:
+        """Capture baseline for private endpoint ISVC and save to ConfigMap."""
+        baseline = capture_isvc_baseline(client=admin_client, isvc=private_endpoint_inference_service_fixture)
+        cm = save_baseline_to_configmap(
+            client=admin_client,
+            namespace=private_endpoint_inference_service_fixture.namespace,
+            baselines={private_endpoint_inference_service_fixture.name: baseline},
+        )
+        assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
+        LOGGER.info(
+            event=f"[PRE-UPGRADE] Baseline saved for '{private_endpoint_inference_service_fixture.name}'", cm=cm.name
+        )
 
+
+@pytest.mark.parametrize("model_server_upgrade_namespace", [PRIVATE_ENDPOINT_UPGRADE_NAMESPACE], indirect=True)
 class TestPostUpgradePrivateEndpoint:
     """Post-upgrade tests for private endpoint (internal-only) model serving."""
+
+    @pytest.fixture(scope="class")
+    def baseline(
+        self, admin_client: DynamicClient, private_endpoint_inference_service_fixture: InferenceService
+    ) -> dict:
+        """Load the private endpoint deployment's pre-upgrade baseline."""
+        return load_resource_baseline(
+            client=admin_client,
+            namespace=private_endpoint_inference_service_fixture.namespace,
+            resource_name=private_endpoint_inference_service_fixture.name,
+        )
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="private_endpoint_post_exists")
@@ -87,14 +126,8 @@ class TestPostUpgradePrivateEndpoint:
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
-    def test_private_endpoint_post_upgrade_not_modified(
-        self, private_endpoint_inference_service_fixture, upgrade_baseline_fixture
-    ):
+    def test_private_endpoint_post_upgrade_not_modified(self, private_endpoint_inference_service_fixture, baseline):
         """Verify InferenceService is not modified during upgrade"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=private_endpoint_inference_service_fixture.name,
-        )
         verify_inference_generation(
             isvc=private_endpoint_inference_service_fixture,
             expected_generation=baseline["isvc_observed_generation"],
@@ -103,13 +136,9 @@ class TestPostUpgradePrivateEndpoint:
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_runtime_not_modified(
-        self, private_endpoint_inference_service_fixture, upgrade_baseline_fixture
+        self, private_endpoint_inference_service_fixture, baseline
     ):
         """Verify ServingRuntime is not modified during upgrade"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=private_endpoint_inference_service_fixture.name,
-        )
         verify_serving_runtime_generation(
             isvc=private_endpoint_inference_service_fixture,
             expected_generation=baseline["runtime_generation"],
@@ -142,13 +171,9 @@ class TestPostUpgradePrivateEndpoint:
         self,
         admin_client,
         private_endpoint_inference_service_fixture,
-        upgrade_baseline_fixture,
+        baseline,
     ):
         """Verify InferenceService pods have not restarted beyond pre-upgrade baseline"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=private_endpoint_inference_service_fixture.name,
-        )
         verify_isvc_pods_not_restarted_against_baseline(
             client=admin_client,
             isvc=private_endpoint_inference_service_fixture,

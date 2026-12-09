@@ -1,5 +1,6 @@
 import pytest
 import structlog
+from kubernetes.dynamic import DynamicClient
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.model_serving.model_server.llmd.utils import (
@@ -7,8 +8,10 @@ from tests.model_serving.model_server.llmd.utils import (
     send_chat_completions,
 )
 from tests.model_serving.model_server.upgrade.utils import (
+    capture_llmisvc_baseline,
     get_llmisvc_kueue_integration_stats,
-    load_baseline_from_configmap,
+    load_resource_baseline,
+    save_baseline_to_configmap,
     verify_llmisvc_config_refs_exist,
     verify_llmisvc_config_refs_unchanged,
     verify_llmisvc_container_images_unchanged,
@@ -34,6 +37,7 @@ class TestLlmdAuthKueuePreUpgrade:
     """Pre-upgrade: deploy auth+Kueue LLMISVC, validate inference, scale and gate."""
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(name="llmisvc_auth_kueue_exists")
     def test_llmisvc_auth_and_kueue_exists(self, llmisvc_upgrade_auth_and_kueue: LLMInferenceService):
         """Test steps:
 
@@ -49,6 +53,7 @@ class TestLlmdAuthKueuePreUpgrade:
         LOGGER.info(event=f"[PRE-UPGRADE] PASS: Auth LLMISVC '{llmisvc_upgrade_auth_and_kueue.name}' is deployed")
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["llmisvc_auth_kueue_exists"])
     def test_auth_inference(
         self,
         llmisvc_upgrade_auth_and_kueue: LLMInferenceService,
@@ -72,6 +77,7 @@ class TestLlmdAuthKueuePreUpgrade:
         LOGGER.info(event=f"[PRE-UPGRADE] PASS: Auth inference to '{llmisvc_upgrade_auth_and_kueue.name}' succeeded")
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(name="llmisvc_scale_and_gate", depends=["llmisvc_auth_kueue_exists"])
     def test_kueue_scale_and_gate(
         self,
         admin_client,
@@ -113,25 +119,39 @@ class TestLlmdAuthKueuePreUpgrade:
 
         LOGGER.info(event=f"[PRE-UPGRADE] PASS: Kueue gating active — 1 running, 1 gated for '{llmisvc.name}'")
 
+    @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["llmisvc_scale_and_gate"])
+    def test_save_llmisvc_baseline(
+        self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
+    ) -> None:
+        """Save LLMISVC baseline after Ready + Kueue gating (final state for post-upgrade)."""
+        baseline = capture_llmisvc_baseline(client=admin_client, llmisvc=llmisvc_upgrade_auth_and_kueue)
+        cm = save_baseline_to_configmap(
+            client=admin_client,
+            namespace=llmisvc_upgrade_auth_and_kueue.namespace,
+            baselines={llmisvc_upgrade_auth_and_kueue.name: baseline},
+        )
+        assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
+        LOGGER.info(event=f"[PRE-UPGRADE] Baseline saved for '{llmisvc_upgrade_auth_and_kueue.name}'", cm=cm.name)
+
 
 class TestLlmdAuthKueuePostUpgrade:
     """Post-upgrade: verify auth+Kueue LLMISVC survived the upgrade."""
 
     @pytest.fixture(scope="class")
-    def baseline(self, admin_client, llmisvc_upgrade_auth_and_kueue: LLMInferenceService) -> dict:
+    def baseline(self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService) -> dict:
         """Load pre-upgrade baseline for the auth+kueue LLMISVC from the cluster ConfigMap."""
-        baselines = load_baseline_from_configmap(
-            client=admin_client, namespace=llmisvc_upgrade_auth_and_kueue.namespace
+        return load_resource_baseline(
+            client=admin_client,
+            namespace=llmisvc_upgrade_auth_and_kueue.namespace,
+            resource_name=llmisvc_upgrade_auth_and_kueue.name,
         )
-        assert llmisvc_upgrade_auth_and_kueue.name in baselines, (
-            f"LLMISVC '{llmisvc_upgrade_auth_and_kueue.name}' not in baseline. Available: {list(baselines.keys())}"
-        )
-        return baselines[llmisvc_upgrade_auth_and_kueue.name]
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="llmisvc_exists")
-    def test_llmisvc_exists_post_upgrade(self, llmisvc_upgrade_auth_and_kueue: LLMInferenceService, baseline):
-        verify_llmisvc_exists(llmisvc=llmisvc_upgrade_auth_and_kueue, baseline=baseline)
+    def test_llmisvc_exists_post_upgrade(self, llmisvc_upgrade_auth_and_kueue: LLMInferenceService) -> None:
+        """Verify the auth-enabled Kueue LLMInferenceService survived the upgrade."""
+        verify_llmisvc_exists(llmisvc=llmisvc_upgrade_auth_and_kueue)
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["llmisvc_exists"])

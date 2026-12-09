@@ -26,23 +26,16 @@ pytestmark = [pytest.mark.kueue]
 LOGGER = structlog.get_logger(name=__name__)
 
 
+@pytest.mark.pre_upgrade
 class TestAdmissionCheckPreUpgrade:
     """Pre-upgrade: submit Job gated by AdmissionCheck, verify it is blocked."""
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(name="ac_pre_job_exists")
-    def test_job_exists(
-        self,
-        admission_check_job: Job,
-    ) -> None:
+    def test_job_exists(self, admission_check_job: Job) -> None:
         """Verify the batch Job exists on the cluster."""
         assert admission_check_job.exists, f"Job '{admission_check_job.name}' not found"
-        LOGGER.info(
-            "[PRE-UPGRADE] PASS: Job exists",
-            job=admission_check_job.name,
-        )
+        LOGGER.info("[PRE-UPGRADE] PASS: Job exists", job=admission_check_job.name)
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(name="ac_pre_quota_reserved", depends=["ac_pre_job_exists"])
     def test_workload_quota_reserved(
         self,
@@ -61,13 +54,8 @@ class TestAdmissionCheckPreUpgrade:
             condition_check=check_workload_quota_reserved,
             condition_name="QuotaReserved=True",
         )
+        LOGGER.info("[PRE-UPGRADE] PASS: Workload has QuotaReserved=True", workload=admission_check_workload.name)
 
-        LOGGER.info(
-            "[PRE-UPGRADE] PASS: Workload has QuotaReserved=True",
-            workload=admission_check_workload.name,
-        )
-
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(depends=["ac_pre_quota_reserved"])
     def test_workload_not_admitted(
         self,
@@ -84,21 +72,15 @@ class TestAdmissionCheckPreUpgrade:
         assert not check_workload_admitted(workload=refreshed), (
             "Workload should NOT be Admitted — AdmissionCheck is pending"
         )
-        LOGGER.info(
-            "[PRE-UPGRADE] PASS: Workload is gated by AdmissionCheck",
-            workload=admission_check_workload.name,
-        )
+        LOGGER.info("[PRE-UPGRADE] PASS: Workload is gated by AdmissionCheck", workload=admission_check_workload.name)
 
 
+@pytest.mark.post_upgrade
 class TestAdmissionCheckPostUpgrade:
     """Post-upgrade: verify AdmissionCheck still gates, then approve and validate admission."""
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="ac_exists")
-    def test_admission_check_exists(
-        self,
-        admin_client: DynamicClient,
-    ) -> None:
+    def test_admission_check_exists(self, admin_client: DynamicClient) -> None:
         """Verify AdmissionCheck resource still exists and is Active after upgrade."""
         ac = AdmissionCheck(client=admin_client, name=AC_ADMISSION_CHECK_NAME)
         assert ac.exists, f"AdmissionCheck '{AC_ADMISSION_CHECK_NAME}' not found after upgrade"
@@ -110,12 +92,8 @@ class TestAdmissionCheckPostUpgrade:
             admission_check=AC_ADMISSION_CHECK_NAME,
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="ac_cq_references_check", depends=["ac_exists"])
-    def test_cluster_queue_references_admission_check(
-        self,
-        admin_client: DynamicClient,
-    ) -> None:
+    def test_cluster_queue_references_admission_check(self, admin_client: DynamicClient) -> None:
         """Verify ClusterQueue still references the AdmissionCheck in its strategy."""
         cq = ClusterQueue(client=admin_client, name=AC_CLUSTER_QUEUE)
         assert cq.exists, f"ClusterQueue '{AC_CLUSTER_QUEUE}' not found after upgrade"
@@ -128,12 +106,8 @@ class TestAdmissionCheckPostUpgrade:
             admission_check=AC_ADMISSION_CHECK_NAME,
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="ac_workload_still_gated", depends=["ac_cq_references_check"])
-    def test_workload_still_gated(
-        self,
-        admission_check_workload: Workload,
-    ) -> None:
+    def test_workload_still_gated(self, admission_check_workload: Workload) -> None:
         """Verify the Workload still exists and is NOT Admitted after upgrade."""
         assert admission_check_workload.exists, f"Workload '{admission_check_workload.name}' not found after upgrade"
         assert not check_workload_admitted(workload=admission_check_workload), (
@@ -144,7 +118,6 @@ class TestAdmissionCheckPostUpgrade:
             workload=admission_check_workload.name,
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="ac_approved", depends=["ac_workload_still_gated"])
     def test_approve_and_admit(
         self,
@@ -162,7 +135,6 @@ class TestAdmissionCheckPostUpgrade:
             admission_check=AC_ADMISSION_CHECK_NAME,
             workload=admission_check_workload.name,
         )
-
         wait_for_workload_condition(
             client=admin_client,
             workload_name=admission_check_workload.name,
@@ -172,19 +144,12 @@ class TestAdmissionCheckPostUpgrade:
         )
         LOGGER.info("[POST-UPGRADE] PASS: Workload admitted after AdmissionCheck approval")
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["ac_approved"])
-    def test_job_completes_after_admission(
-        self,
-        admission_check_job: Job,
-    ) -> None:
+    def test_job_completes_after_admission(self, admission_check_job: Job) -> None:
         """Verify Job completes after Workload is admitted."""
         admission_check_job.wait_for_condition(
             condition="Complete",
             status="True",
             timeout=Timeout.TIMEOUT_2MIN,
         )
-        LOGGER.info(
-            "[POST-UPGRADE] PASS: Job completed after admission",
-            job=admission_check_job.name,
-        )
+        LOGGER.info("[POST-UPGRADE] PASS: Job completed after admission", job=admission_check_job.name)
