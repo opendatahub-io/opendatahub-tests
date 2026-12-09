@@ -11,6 +11,18 @@ INFER_ENDPOINT = "v2/models/$model_name/infer"
 RESPONSE_FIELD_MAP = {
         "response_output": "output",
     }
+# Matches any JSON serialization of a number in [0, 1]: signed zero (-0.0), exact
+# one (1, 1.0, 1e-03), proper fractions (0.25, 0.5e-2) and scaled mantissas
+# (1e-05, 2.5e-05). Out-of-range values (2.0, -0.25, 1.0002) and values pushed
+# beyond 1 by a positive exponent (0.5e+1, 1e05) do not match.
+PROBABILITY_PATTERN = (
+    r"(?:"
+    r"-?0(?:\.0+)?(?:[eE][-+]?\d+)?"  # zero, including -0.0
+    r"|1(?:\.0+)?(?:[eE](?:-\d+|\+?0+))?"  # exactly one, including 1.0 and 1e-03
+    r"|0\.\d+(?:[eE](?:-\d+|\+?0+))?"  # 0.xxx, exponents may not exceed 1
+    r"|[1-9](?:\.\d+)?[eE]-\d*[1-9]\d*"  # mantissa >= 1 scaled below 1 (1e-05)
+    r")"
+)
 DEFAULT_HTTP_QUERY = {
     "endpoint": INFER_ENDPOINT,
     "header": "Content-type:application/json",
@@ -59,7 +71,7 @@ OPENVINO_INFERENCE_CONFIG = {
                 r'[^{}]*\})'
                 r'(?=.*\{(?=[^{}]*"name":"prob")(?=[^{}]*"shape":\[1,2,1,1\])'
                 r'(?=[^{}]*"datatype":"FP32")'
-                r'(?=[^{}]*"data":\[\d+(?:\.\d+)?(?:[eE][-+]?\d+)?,\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\])'
+                r'(?=[^{}]*"data":\[' + PROBABILITY_PATTERN + r',' + PROBABILITY_PATTERN + r'\])'
                 r'[^{}]*\})'
                 r'.*\]\}'
             ),
