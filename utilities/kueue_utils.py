@@ -854,7 +854,9 @@ def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout
         for pod in pods:
             pod_status = pod.instance.to_dict().get("status") or {}
             conditions = pod_status.get("conditions") or []
-            ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
+            ready = any(
+                condition.get("type") == "Ready" and condition.get("status") == "True" for condition in conditions
+            )
             phase = pod_status.get("phase", "unknown")
             state[pod.name] = phase if ready else f"{phase} (not ready)"
             all_ready = all_ready and ready
