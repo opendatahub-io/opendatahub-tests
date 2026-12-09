@@ -18,7 +18,9 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.open_telemetry_collector import OpenTelemetryCollector
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
+from ocp_resources.route import Route
 from ocp_resources.service_monitor import ServiceMonitor
+from ocp_utilities.monitoring import Prometheus
 from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -37,15 +39,21 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     LOKI_GATEWAY_SERVICE_NAME,
     LOKI_GATEWAY_SERVICE_PORT,
     LOKI_QUERY_LOCAL_PORT,
+    LOKI_QUERY_RANGE_WINDOW,
     LOKI_QUERY_TENANT,
     LOKI_QUERY_URL,
+    LOKI_SERVICE_NAME_LABEL,
+    LOKI_SUBSCRIPTION_LABEL,
     OTEL_COLLECTOR_CRD_NAME,
+    RHOAI_THANOS_QUERIER_ROUTE_NAME,
+    THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
     USAGE_LOGGING_RESOURCES_WAIT_TIMEOUT,
     USAGE_LOGS_COLLECTOR_NAME,
     USAGE_LOGS_CRB_NAME,
     USAGE_LOGS_ENVOY_FILTER_NAME,
     USAGE_LOGS_PROPAGATION_SLEEP,
     USAGE_LOGS_PROPAGATION_TIMEOUT,
+    USAGE_LOGS_SERVICE_NAME,
     USAGE_LOGS_TENANCY_PROXY_DEPLOYMENT,
     USAGE_LOGS_TENANCY_PROXY_LOCAL_PORT,
     USAGE_LOGS_TENANCY_PROXY_PORT,
@@ -169,6 +177,34 @@ def resolve_kuadrant_namespace(admin_client: DynamicClient) -> str:
     return kuadrant_instances[0].namespace
 
 
+class RbacScopedPrometheus(Prometheus):
+    """Prometheus client for a Thanos querier route fronted by a kube-rbac-proxy.
+
+    The RHOAI MaaS Thanos querier proxy (data-science-thanos-querier-proxy-config) authorizes
+    every request via `authorization.rewrites.byQueryParameter`, which requires a `namespace`
+    query parameter to build the SubjectAccessReview; without it, the proxy returns HTTP 400
+    ("no attributes generated") before the request ever reaches Thanos. This subclass appends
+    that parameter to every outgoing request, independent of the PromQL `query` parameter.
+    """
+
+    def __init__(self, *, rbac_namespace: str, **kwargs: Any) -> None:
+        self._rbac_namespace = rbac_namespace
+        super().__init__(**kwargs)
+
+    def _get_response(self, query: str) -> dict[str, Any]:
+        separator = "&" if "?" in query else "?"
+        return super()._get_response(query=f"{query}{separator}namespace={self._rbac_namespace}")
+
+    def get_scrape_interval(self) -> int:
+        """Skip `Prometheus.get_scrape_interval`'s `/api/v1/targets` call.
+
+        Thanos Querier (unlike Prometheus) does not implement `/api/v1/targets`, so that call
+        always 404s here; fall back directly to the same default the base class uses when the
+        scrape interval can't be determined.
+        """
+        return 30
+
+
 def limitador_namespace_selector_matches_kuadrant_namespace(
     namespace_selector: object,
     kuadrant_namespace: str,
@@ -263,6 +299,30 @@ def wait_for_limitador_service_monitor(
     ):
         if sampler:
             return service_monitor
+    return None
+
+
+def wait_for_thanos_route(
+    admin_client: DynamicClient,
+    namespace: str,
+    timeout: int = THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
+) -> Route | None:
+    """Wait for the RHOAI observability Thanos querier route to exist, tolerating a stack still rolling out."""
+    thanos_route = Route(
+        client=admin_client,
+        name=RHOAI_THANOS_QUERIER_ROUTE_NAME,
+        namespace=namespace,
+    )
+    try:
+        for sampler in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: thanos_route.exists,
+        ):
+            if sampler:
+                return thanos_route
+    except TimeoutExpiredError:
+        pass
     return None
 
 
@@ -371,6 +431,62 @@ def wait_for_usage_logging_resources_absent(
     ):
         if resources_removed:
             return
+
+
+def usage_logs_envoy_filter_capture_state(admin_client: DynamicClient) -> tuple[bool, bool] | None:
+    """Read identity fields from the generated access-log EnvoyFilter.
+
+    Args:
+        admin_client: Client used to read the Gateway namespace.
+
+    Returns:
+        User and organization field presence, or None before the filter exists.
+    """
+    envoy_filter = EnvoyFilter(
+        client=admin_client,
+        name=USAGE_LOGS_ENVOY_FILTER_NAME,
+        namespace=MAAS_GATEWAY_NAMESPACE,
+    )
+    if not envoy_filter.exists:
+        return None
+
+    fields: set[str] = set()
+    for patch in envoy_filter.instance.to_dict().get("spec", {}).get("configPatches", []):
+        if patch.get("applyTo") != "NETWORK_FILTER":
+            continue
+        typed_config = patch.get("patch", {}).get("value", {}).get("typed_config", {})
+        for access_log in typed_config.get("access_log", []):
+            fields.update(
+                attribute.get("key", "")
+                for attribute in access_log.get("typed_config", {}).get("attributes", {}).get("values", [])
+            )
+    return "user_id" in fields, "organization_id" in fields
+
+
+def wait_for_usage_logs_envoy_filter_capture(
+    admin_client: DynamicClient,
+    capture_user: bool,
+    capture_organization: bool,
+) -> None:
+    """Wait until the generated EnvoyFilter reflects capture settings.
+
+    Args:
+        admin_client: Client used to read the EnvoyFilter.
+        capture_user: Expected user identity capture state.
+        capture_organization: Expected organization identity capture state.
+    """
+    expected = (capture_user, capture_organization)
+    try:
+        for observed in TimeoutSampler(
+            wait_timeout=USAGE_LOGGING_RESOURCES_WAIT_TIMEOUT,
+            sleep=5,
+            func=usage_logs_envoy_filter_capture_state,
+            admin_client=admin_client,
+        ):
+            if observed == expected:
+                return
+    except TimeoutExpiredError:
+        pytest.fail(f"Usage-log EnvoyFilter did not reconcile identity capture settings {expected}")
 
 
 def validate_usage_logging_resources(
@@ -616,6 +732,8 @@ def query_loki_instant(
         },
         params={"query": logql_query},
         timeout=60,
+        # The Loki endpoint is a local port-forward; never send its bearer token to a runner proxy.
+        proxies={"http": "", "https": "", "all": ""},
     )
     assert response.status_code == 200, (
         f"Loki query failed: HTTP {response.status_code} {response.text[:200]} (query={logql_query})"
@@ -631,6 +749,81 @@ def loki_query_value(query_response: dict[str, Any]) -> int:
     if not results:
         return 0
     return int(float(results[0]["value"][1]))
+
+
+def get_loki_usage_record_count(
+    http_session: requests.Session,
+    admin_token: str,
+    subscription: str,
+    key_name: str,
+    identity_field: str | None = None,
+    identity_value: str | None = None,
+) -> int:
+    """Count usage logs for one API key, optionally filtered by a captured identity.
+
+    Args:
+        http_session: Shared HTTP session used to query Loki.
+        admin_token: OpenShift token authorized for application logs.
+        subscription: Name of the test subscription.
+        key_name: Unique API key name for this capture state.
+        identity_field: Optional identity field to filter by.
+        identity_value: Exact expected value, or None to match any nonempty value.
+
+    Returns:
+        Number of matching usage logs in the query window.
+    """
+    selector = (
+        f'{{{LOKI_SERVICE_NAME_LABEL}="{USAGE_LOGS_SERVICE_NAME}", '
+        f'{LOKI_SUBSCRIPTION_LABEL}="{subscription}"}} | key_name="{key_name}"'
+    )
+    if identity_field is not None:
+        if identity_field not in {"user_id", "organization_id"}:
+            raise ValueError(f"Unsupported identity field: {identity_field}")
+        identity_match = f'="{identity_value}"' if identity_value is not None else '=~".+"'
+        selector += f" | {identity_field}{identity_match}"
+    query = f"sum(count_over_time({selector} [{LOKI_QUERY_RANGE_WINDOW}]))"
+    return loki_query_value(
+        query_response=query_loki_instant(
+            http_session=http_session,
+            admin_token=admin_token,
+            logql_query=query,
+        )
+    )
+
+
+def wait_for_loki_usage_record(
+    http_session: requests.Session,
+    admin_token: str,
+    subscription: str,
+    key_name: str,
+) -> int:
+    """Poll Loki until a usage record for the unique API key is queryable.
+
+    Args:
+        http_session: Shared HTTP session used to query Loki.
+        admin_token: OpenShift token authorized for application logs.
+        subscription: Name of the test subscription.
+        key_name: Unique API key name for this capture state.
+
+    Returns:
+        Number of matching usage logs when the first record appears.
+    """
+    try:
+        for count in TimeoutSampler(
+            wait_timeout=USAGE_LOGS_PROPAGATION_TIMEOUT,
+            sleep=USAGE_LOGS_PROPAGATION_SLEEP,
+            func=get_loki_usage_record_count,
+            sensitive_keys=frozenset({"admin_token"}),
+            http_session=http_session,
+            admin_token=admin_token,
+            subscription=subscription,
+            key_name=key_name,
+        ):
+            if count > 0:
+                return count
+    except TimeoutExpiredError:
+        pytest.fail(f"No MaaS usage log arrived for API key {key_name!r}")
+    raise AssertionError("Loki usage record polling ended unexpectedly")
 
 
 def get_loki_usage_totals(

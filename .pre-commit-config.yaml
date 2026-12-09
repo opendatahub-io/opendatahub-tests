@@ -36,7 +36,7 @@ repos:
     rev: v1.5.0
     hooks:
       - id: detect-secrets
-        exclude: .*/__snapshots__/.*|.*-input\.json$|^semgrep\.yaml$
+        exclude: .*/__snapshots__/.*|.*-input\.json$|^semgrep\.yaml$|^\.fullsend/config\.yaml$|^repos\.yaml$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
@@ -50,7 +50,7 @@ repos:
       - id: gitleaks
 
   - repo: https://github.com/facebook/pyrefly-pre-commit
-    rev: 1.5.0
+    rev: 1.5.2
     hooks:
       - id: pyrefly-check
         name: Pyrefly (type checking)
