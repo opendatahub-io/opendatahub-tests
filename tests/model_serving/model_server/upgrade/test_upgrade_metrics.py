@@ -1,8 +1,13 @@
 import pytest
+import structlog
+from kubernetes.dynamic import DynamicClient
+from ocp_resources.inference_service import InferenceService
 
 from tests.model_serving.model_server.upgrade.utils import (
-    get_isvc_baseline,
+    capture_isvc_baseline,
     get_metrics_value,
+    load_resource_baseline,
+    save_baseline_to_configmap,
     verify_inference_generation,
     verify_isvc_pods_not_restarted_against_baseline,
     verify_metrics_configmap_exists,
@@ -23,12 +28,16 @@ pytestmark = [
     pytest.mark.usefixtures("upgrade_user_workload_monitoring_config_map"),
 ]
 
+LOGGER = structlog.get_logger(name=__name__)
+METRICS_UPGRADE_NAMESPACE = "upgrade-metrics"
 
-@pytest.mark.usefixtures("capture_metrics_upgrade_baseline")
+
+@pytest.mark.parametrize("model_server_upgrade_namespace", [METRICS_UPGRADE_NAMESPACE], indirect=True)
 class TestPreUpgradeMetricsServer:
     """Pre-upgrade tests for metrics persistence during model serving."""
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(name="metrics_exists")
     def test_metrics_pre_upgrade_isvc_exists(self, metrics_inference_service_fixture):
         """Verify metrics InferenceService exists before upgrade"""
         assert metrics_inference_service_fixture.exists, (
@@ -36,16 +45,19 @@ class TestPreUpgradeMetricsServer:
         )
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["metrics_exists"])
     def test_metrics_pre_upgrade_model_loaded(self, metrics_inference_service_fixture):
         """Verify metrics model is in Loaded state before upgrade"""
         verify_model_status_loaded(isvc=metrics_inference_service_fixture)
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["metrics_exists"])
     def test_metrics_pre_upgrade_configmap_exists(self, metrics_inference_service_fixture):
         """Verify metrics dashboard ConfigMap exists before upgrade"""
         verify_metrics_configmap_exists(isvc=metrics_inference_service_fixture)
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["metrics_exists"])
     def test_metrics_pre_upgrade_inference(self, metrics_inference_service_fixture):
         """Verify inference works and metrics are captured before upgrade"""
         verify_inference_response(
@@ -57,6 +69,7 @@ class TestPreUpgradeMetricsServer:
         )
 
     @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["metrics_exists"])
     def test_metrics_pre_upgrade_multiple_requests(self, metrics_inference_service_fixture, prometheus):
         """Run multiple inference requests to generate metrics data before upgrade"""
         total_runs = 5
@@ -81,9 +94,34 @@ class TestPreUpgradeMetricsServer:
             min_value=total_runs,
         )
 
+    @pytest.mark.pre_upgrade
+    @pytest.mark.dependency(depends=["metrics_exists"])
+    def test_save_metrics_baseline(
+        self, admin_client: DynamicClient, metrics_inference_service_fixture: InferenceService
+    ) -> None:
+        """Save the metrics deployment baseline for post-upgrade comparison."""
+        baseline = capture_isvc_baseline(client=admin_client, isvc=metrics_inference_service_fixture)
+        cm = save_baseline_to_configmap(
+            client=admin_client,
+            namespace=metrics_inference_service_fixture.namespace,
+            baselines={metrics_inference_service_fixture.name: baseline},
+        )
+        assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
+        LOGGER.info(event=f"[PRE-UPGRADE] Baseline saved for '{metrics_inference_service_fixture.name}'", cm=cm.name)
 
+
+@pytest.mark.parametrize("model_server_upgrade_namespace", [METRICS_UPGRADE_NAMESPACE], indirect=True)
 class TestPostUpgradeMetricsServer:
     """Post-upgrade tests for metrics persistence during model serving."""
+
+    @pytest.fixture(scope="class")
+    def baseline(self, admin_client: DynamicClient, metrics_inference_service_fixture: InferenceService) -> dict:
+        """Load the metrics deployment's pre-upgrade baseline."""
+        return load_resource_baseline(
+            client=admin_client,
+            namespace=metrics_inference_service_fixture.namespace,
+            resource_name=metrics_inference_service_fixture.name,
+        )
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="metrics_isvc_exists")
@@ -101,12 +139,8 @@ class TestPostUpgradeMetricsServer:
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["metrics_isvc_exists"])
-    def test_metrics_post_upgrade_not_modified(self, metrics_inference_service_fixture, upgrade_baseline_fixture):
+    def test_metrics_post_upgrade_not_modified(self, metrics_inference_service_fixture, baseline):
         """Verify metrics InferenceService is not modified during upgrade"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=metrics_inference_service_fixture.name,
-        )
         verify_inference_generation(
             isvc=metrics_inference_service_fixture,
             expected_generation=baseline["isvc_observed_generation"],
@@ -158,13 +192,9 @@ class TestPostUpgradeMetricsServer:
         self,
         admin_client,
         metrics_inference_service_fixture,
-        upgrade_baseline_fixture,
+        baseline,
     ):
         """Verify metrics pods have not restarted beyond pre-upgrade baseline"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=metrics_inference_service_fixture.name,
-        )
         verify_isvc_pods_not_restarted_against_baseline(
             client=admin_client,
             isvc=metrics_inference_service_fixture,
