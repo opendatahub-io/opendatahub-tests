@@ -832,13 +832,18 @@ def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout
     state: dict[str, str] = {}
 
     def _pods_ready() -> bool:
-        pods = list(
-            Pod.get(
-                label_selector=KUEUE_CONTROLLER_LABEL_SELECTOR,
-                namespace=KUEUE_OPERATOR_NAMESPACE,
-                client=client,
+        try:
+            pods = list(
+                Pod.get(
+                    label_selector=KUEUE_CONTROLLER_LABEL_SELECTOR,
+                    namespace=KUEUE_OPERATOR_NAMESPACE,
+                    client=client,
+                )
             )
-        )
+        except ApiException as exc:
+            state.clear()
+            state["pods"] = f"read failed: {exc.reason}"
+            raise
         if not pods:
             state.clear()
             state["pods"] = "none"
@@ -860,10 +865,13 @@ def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout
             if is_ready:
                 LOGGER.info("Kueue controller pods are ready")
                 return
-    except TimeoutExpiredError:
+    except TimeoutExpiredError as exc:
+        # ``state`` stays empty when every pod read raised, so surface the sampler's cause there;
+        # otherwise an API failure would be indistinguishable from an empty pod set.
+        detail = state or f"no pod state observed; last error: {exc}"
         raise TimeoutExpiredError(
-            f"Kueue controller pods were not ready within {timeout}s after the operator install: {state}"
-        ) from None
+            f"Kueue controller pods were not ready within {timeout}s after the operator install: {detail}"
+        ) from exc
 
 
 @retry(
