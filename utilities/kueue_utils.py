@@ -736,20 +736,24 @@ def wait_for_kueue_cr_frameworks(
             current CR spec so a write that did not reach the CR is distinguishable
             from an operator that has not reconciled yet.
     """
-    current_frameworks: set[str] = set()
+    observed_frameworks: set[str] | None = None
     try:
         for current_frameworks in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
             func=lambda: get_kueue_cr_frameworks(kueue_cr=kueue_cr),
         ):
+            observed_frameworks = current_frameworks
             if frameworks <= current_frameworks:
                 return
-    except TimeoutExpiredError:
+    except TimeoutExpiredError as exc:
+        current = (
+            sorted(observed_frameworks) if observed_frameworks is not None else "not observed (every CR read failed)"
+        )
         raise TimeoutExpiredError(
             f"Kueue CR {kueue_cr.name} does not expose {sorted(frameworks)} after {timeout}s; "
-            f"current frameworks: {sorted(current_frameworks)}."
-        ) from None
+            f"current frameworks: {current}."
+        ) from exc
 
 
 def get_kueue_controller_pod_uids(client: DynamicClient) -> set[str]:
@@ -841,14 +845,15 @@ def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout
             return False
 
         state.clear()
+        all_ready = True
         for pod in pods:
             pod_status = pod.instance.to_dict().get("status") or {}
             conditions = pod_status.get("conditions") or []
             ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in conditions)
-            state[pod.name] = pod_status.get("phase", "unknown") if ready else "not-ready"
-            if not ready:
-                return False
-        return True
+            phase = pod_status.get("phase", "unknown")
+            state[pod.name] = phase if ready else f"{phase} (not ready)"
+            all_ready = all_ready and ready
+        return all_ready
 
     try:
         for is_ready in TimeoutSampler(wait_timeout=timeout, sleep=5, func=_pods_ready):
