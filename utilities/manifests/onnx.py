@@ -6,6 +6,15 @@ def _onnx_infer_response_regex(model_name_pattern: str, output_name: str, output
     objects, and field order is not part of the protocol contract. Every optional field is
     therefore matched optionally and both ``shape``/``datatype`` orders are accepted, so
     the regex only depends on the required fields.
+
+    Args:
+        model_name_pattern: Regex fragment matched against the response ``model_name``
+            value (e.g. ``$model_name`` or ``mnist-model__isvc-[0-9a-z]+``).
+        output_name: Expected output tensor name (e.g. ``Plus214_Output_0``).
+        output_shape: Comma-separated shape elements of the expected output (e.g. ``1,10``).
+
+    Returns:
+        Regex string matching the v2 REST inference response for the given model and output.
     """
     return (
         r'{"model_name":"' + model_name_pattern + r'",'
