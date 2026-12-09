@@ -6,6 +6,7 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.operator_group import OperatorGroup
 from ocp_resources.subscription import Subscription
 from pytest_testconfig import config as py_config
+from timeout_sampler import TimeoutExpiredError
 
 from utilities.constants import Timeout
 from utilities.infra import get_product_version
@@ -80,29 +81,33 @@ def uninstall_operator(
         clean_up_namespace: Delete the operator namespace once the CSV is gone.
 
     Raises:
-        TimeoutExpiredError: If the CSV is not deleted within ``timeout``.
+        TimeoutExpiredError: If the Subscription is not deleted, or the namespace (or,
+            with ``clean_up_namespace=False``, the CSV) survives ``timeout``.
     """
     operator_namespace = operator_namespace or name
-    csv_name = None
     subscription = Subscription(client=admin_client, name=name, namespace=operator_namespace)
-    if subscription.exists:
-        status = subscription.instance.status
-        csv_name = status.installedCSV if status else None
-        subscription.clean_up()
+    if subscription.exists and not subscription.clean_up(wait=True, timeout=timeout):
+        raise TimeoutExpiredError(f"Subscription {name} in {operator_namespace} was not deleted within {timeout}s")
 
     OperatorGroup(client=admin_client, name=name, namespace=operator_namespace).clean_up()
 
-    if csv_name:
-        csv = ClusterServiceVersion(client=admin_client, namespace=operator_namespace, name=csv_name)
-        if clean_up_namespace:
-            csv.wait_deleted(timeout=timeout)
-        else:
-            csv.clean_up(wait=True)
-
     if clean_up_namespace:
-        # Delete the namespace from ``operator_namespace`` directly: an earlier OLM-driven
-        # teardown can leave no ``Operator`` resource to iterate over, and the namespace
-        # must not survive the uninstall just because nothing matched ``name``.
+        # Deleting the namespace removes the CSV, Subscription and OperatorGroup with it, so the
+        # namespace disappearing is the postcondition; waiting for the CSV separately races with
+        # OLM and can fail spuriously while the namespace teardown is in flight.
+        # ``operator_namespace`` is used directly: an earlier OLM-driven teardown can leave no
+        # ``Operator`` resource to iterate over, and the namespace must not survive the uninstall
+        # just because nothing matched ``name``.
         namespace = Namespace(client=admin_client, name=operator_namespace)
-        if namespace.exists:
-            namespace.clean_up()
+        if namespace.exists and not namespace.clean_up(timeout=timeout):
+            raise TimeoutExpiredError(f"Namespace {operator_namespace} was not deleted within {timeout}s")
+    else:
+        # The namespace is kept, so remove this operator's CSVs explicitly: OLM does not always
+        # record ``status.installedCSV`` on the Subscription, and a CSV left behind blocks a later
+        # reinstall of the same operator.
+        for csv in ClusterServiceVersion.get(client=admin_client, namespace=operator_namespace):
+            if not csv.name.startswith(name):
+                continue
+            csv.clean_up(wait=True, timeout=timeout)
+            if not csv.wait_deleted(timeout=timeout):
+                raise TimeoutExpiredError(f"CSV {csv.name} in {operator_namespace} was not deleted within {timeout}s")
