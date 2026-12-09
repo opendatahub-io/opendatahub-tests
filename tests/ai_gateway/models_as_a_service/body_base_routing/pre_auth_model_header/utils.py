@@ -671,7 +671,7 @@ def _verify_bbr_praxis_extproc_plugins_configmap_content(
     assert isinstance(filter_chains, list) and filter_chains, (
         f"Praxis post-auth '{post_auth_configmap_key}' filter_chains must be a non-empty list"
     )
-    post_auth_filter_names = _praxis_filter_names(post_auth_config)
+    post_auth_filter_names = _praxis_filter_names(config=post_auth_config)
     for expected_filter in BBR_POST_AUTH_EXPECTED_PRAXIS_FILTERS:
         assert expected_filter in post_auth_filter_names, (
             f"Post-auth filter '{expected_filter}' not found in '{post_auth_configmap_key}' — "
@@ -681,8 +681,8 @@ def _verify_bbr_praxis_extproc_plugins_configmap_content(
         f"Praxis post-auth extproc verified in '{post_auth_configmap_key}' (filters={post_auth_filter_names!r})"
     )
 
-    pre_auth_filter_names = _praxis_filter_names(pre_auth_config)
-    model_header_mapped = _pre_extproc_maps_model_to_gateway_header(pre_auth_config) or (
+    pre_auth_filter_names = _praxis_filter_names(config=pre_auth_config)
+    model_header_mapped = _pre_extproc_maps_model_to_gateway_header(config=pre_auth_config) or (
         _praxis_pre_extproc_references_bbr_model_header(pre_auth_yaml=pre_auth_yaml)
     )
     assert BBR_PRE_AUTH_EXPECTED_FILTER in pre_auth_filter_names, (
