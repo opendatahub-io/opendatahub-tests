@@ -90,7 +90,6 @@ class TestLLMDModelCacheSmoke:
         completion = parse_completion_text(response_body=body)
         assert completion, f"Expected non-empty completion text, got: {body}"
 
-        tinyllama_local_model_cache.get()
         status_dict = cache_status_dict(cache=tinyllama_local_model_cache)
         bound = [
             ref
