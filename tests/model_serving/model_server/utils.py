@@ -332,7 +332,11 @@ def verify_inference_response(
             isinstance(inference_service, InferenceGraph)
             and inference.deployment_mode in KServeDeploymentType.RAW_DEPLOYMENT_MODES
         ):
-            assert "x-forbidden-reason: Access to the InferenceGraph is not allowed" in output
+            assert re.search(
+                r"^(?i:x-forbidden-reason):[ \t]*Access to the InferenceGraph is not allowed[ \t]*\r?$",
+                output,
+                re.MULTILINE,
+            ), "Expected the InferenceGraph denial reason in the X-Forbidden-Reason header"
 
         elif "403 Forbidden" in output:
             resource = f"{inference_service.kind.lower()}s"
