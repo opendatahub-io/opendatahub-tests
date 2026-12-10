@@ -39,6 +39,7 @@ ai_hub/
 │   └── upgrade/                   # Registry upgrade tests
 │
 ├── scc/                           # Security Context Constraints validation
+├── tls_scanner/                   # TLS/PQC compliance scanning of AI Hub pods
 │
 └── upgrade/                       # Combined upgrade scenarios
     ├── model_catalog/
@@ -53,6 +54,7 @@ ai_hub/
 - **`model_catalog/`** - Model Catalog tests including HuggingFace model integration, custom/default catalog sources, source merging, inclusion/exclusion filtering, search, sorting, metadata endpoints, and lifecycle management
 - **`model_registry/`** - Core registry tests for model registration and versioning via REST API and Python client, RBAC with users/groups/ServiceAccounts, async model uploads, model signing, negative testing, and deployment with InferenceService
 - **`scc/`** - Security Context Constraints validation for registry and catalog pods
+- **`tls_scanner/`** - Runs the OpenShift TLS scanner (<https://github.com/openshift/tls-scanner>) against the AI Hub namespaces (or the ones set via the `TLS_SCAN_NAMESPACES` environment variable), verifying TLS compliance and post-quantum cryptography (ML-KEM) readiness of pods
 - **`test_security.py`** - Validates unauthenticated access is denied (401 responses)
 
 ## Test Markers

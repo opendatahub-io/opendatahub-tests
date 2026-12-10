@@ -41,6 +41,7 @@ KNOWN_REGISTRIES: tuple[str, ...] = (
     "public.ecr.aws",
     "icr.io",
     "nvcr.io",
+    "registry.ci.openshift.org",
 )
 
 REGISTRY_PATTERN: re.Pattern[str] = re.compile(

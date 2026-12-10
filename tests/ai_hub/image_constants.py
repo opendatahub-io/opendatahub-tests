@@ -1,6 +1,10 @@
 class AiHubImages:
     """Container images used by ai_hub tests."""
 
+    # OpenShift CI registry image. Not pinned by digest: the ci-stream tag is
+    # continuously rebuilt and old digests are garbage-collected, which is why
+    # the openshift/release tls-scanner-run step also references it by tag.
+    TLS_SCANNER_TOOL: str = "registry.ci.openshift.org/ocp/4.22:tls-scanner-tool"  # noqa: IMG002
     MYSQL: str = (
         "public.ecr.aws/docker/library/mysql"
         "@sha256:28540698ce89bd72f985044de942d65bd99c6fadb2db105327db57f3f70564f0"  # pragma: allowlist secret
