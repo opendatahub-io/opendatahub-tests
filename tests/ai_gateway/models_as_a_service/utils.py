@@ -6,7 +6,6 @@ from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
 from typing import Any
 from urllib.parse import quote, urlparse
-from urllib.request import getproxies
 
 import requests
 import structlog
@@ -240,6 +239,35 @@ def host_from_ingress_domain(client) -> str:
     return f"maas.{domain}"
 
 
+class _MaaSSession(requests.Session):
+    """Resolve environment proxies per URL without enabling netrc authentication."""
+
+    def merge_environment_settings(
+        self,
+        url: str,
+        proxies: dict[str, str] | None,
+        stream: bool | None,
+        verify: bool | str | None,
+        cert: str | tuple[str, str] | None,
+    ) -> dict[str, Any]:
+        """Merge request settings with URL-specific environment proxies.
+
+        Args:
+            url: Request URL used to evaluate NO_PROXY.
+            proxies: Explicit request proxies, which take precedence.
+            stream: Whether to stream the response.
+            verify: Request-specific certificate verification setting.
+            cert: Client certificate configuration.
+
+        Returns:
+            Merged settings for the request adapter.
+        """
+        resolved_proxies = dict(proxies or {})
+        for scheme, proxy in requests.utils.get_environ_proxies(url, no_proxy=resolved_proxies.get("no_proxy")).items():
+            resolved_proxies.setdefault(scheme, proxy)
+        return super().merge_environment_settings(url, resolved_proxies, stream, verify, cert)
+
+
 @contextmanager
 def verified_maas_session() -> Generator[requests.Session]:
     """Yield an HTTP session that verifies the gateway certificate against the configured CA.
@@ -247,11 +275,10 @@ def verified_maas_session() -> Generator[requests.Session]:
     Yields:
         A session using the configured CA bundle, or the default trusted CAs.
     """
-    with requests.Session() as session:
+    with _MaaSSession() as session:
         # Keep netrc credentials from replacing explicit Bearer authentication.
         session.trust_env = False
         session.verify = os.environ.get("REQUESTS_CA_BUNDLE") or True
-        session.proxies.update(getproxies())
         yield session
 
 
