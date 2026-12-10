@@ -46,7 +46,9 @@ from utilities.kueue_utils import (
     create_cluster_queue,
     create_local_queue,
     create_resource_flavor,
+    get_kueue_controller_pod_uids,
     is_kueue_operator_installed,
+    wait_for_kueue_controller_rollout,
     wait_for_kueue_crds_available,
 )
 from utilities.resources.http_route import HTTPRoute
@@ -648,14 +650,7 @@ def _ensure_batch_job_framework(
     )
 
     frameworks.append(BATCH_JOB_FRAMEWORK)
-    previous_available_transition = next(
-        (
-            condition.lastTransitionTime
-            for condition in kueue_cr.instance.status.conditions or []
-            if condition.type == "Available"
-        ),
-        None,
-    )
+    baseline_pod_uids = get_kueue_controller_pod_uids(client=admin_client)
     LOGGER.info(f"Adding BatchJob to Kueue integrations frameworks: {frameworks}")
     kueue_cr.update(
         resource_dict={
@@ -663,19 +658,8 @@ def _ensure_batch_job_framework(
             "spec": {"config": {"integrations": {"frameworks": frameworks}}},
         }
     )
-    for conditions in TimeoutSampler(
-        wait_timeout=Timeout.TIMEOUT_1MIN,
-        sleep=2,
-        func=lambda: kueue_cr.instance.status.conditions or [],
-        log_context="Kueue availability after enabling BatchJob",
-    ):
-        if any(
-            condition.type == "Available"
-            and condition.status == "True"
-            and condition.lastTransitionTime != previous_available_transition
-            for condition in conditions
-        ):
-            break
+    wait_for_kueue_controller_rollout(client=admin_client, baseline_pod_uids=baseline_pod_uids)
+    wait_for_kueue_crds_available(client=admin_client)
 
 
 def _ensure_kueue_available_for_upgrade(
