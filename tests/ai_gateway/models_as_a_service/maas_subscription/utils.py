@@ -278,23 +278,93 @@ def assert_models_response_for_subscription(
     return models
 
 
+def _models_listing_headers(token: str, extra_headers: dict[str, str] | None) -> dict[str, str]:
+    from tests.ai_gateway.models_as_a_service.utils import build_maas_headers
+
+    headers = build_maas_headers(token=token)
+    if extra_headers:
+        headers.update(extra_headers)
+    return headers
+
+
+def wait_for_models_listed_for_subscription(
+    session: requests.Session,
+    models_url: str,
+    token: str,
+    expected_subscription_name: str,
+    extra_headers: dict[str, str] | None = None,
+    wait_timeout: int = 90,
+    sleep: int = 5,
+    request_timeout: int = 30,
+) -> list[dict[str, Any]]:
+    """Poll GET /v1/models until the response satisfies assert_models_response_for_subscription.
+
+    maas-api lists only Ready MaaSModelRefs from an informer cache, so models can
+    be absent from the first listing right after subscription and model governance
+    are created.
+    """
+    headers = _models_listing_headers(token=token, extra_headers=extra_headers)
+    last_status: int | None = None
+    last_model_ids: list[str] = []
+    last_assert_detail = ""
+
+    try:
+        for response in TimeoutSampler(
+            wait_timeout=wait_timeout,
+            sleep=sleep,
+            func=session.get,
+            url=models_url,
+            headers=headers,
+            timeout=request_timeout,
+        ):
+            last_status = response.status_code
+            if response.status_code != 200:
+                LOGGER.info(
+                    "Polling GET /v1/models for subscription listing",
+                    status_code=last_status,
+                    expected_subscription=expected_subscription_name,
+                )
+                continue
+            try:
+                return assert_models_response_for_subscription(
+                    response=response,
+                    expected_subscription_name=expected_subscription_name,
+                )
+            except AssertionError as error:
+                last_assert_detail = str(error)
+                payload = response.json()
+                last_model_ids = [entry.get("id") for entry in (payload.get("data") or []) if entry.get("id")]
+                LOGGER.info(
+                    "Polling GET /v1/models — listing not ready yet",
+                    expected_subscription=expected_subscription_name,
+                    model_ids=last_model_ids,
+                    detail=last_assert_detail[:200],
+                )
+    except TimeoutExpiredError:
+        pass
+
+    raise AssertionError(
+        f"Expected at least 1 model for subscription {expected_subscription_name!r} within {wait_timeout}s. "
+        f"Last HTTP status={last_status}, model IDs={last_model_ids}, detail={last_assert_detail[:200]}"
+    )
+
+
 def fetch_and_assert_models_for_subscription(
     session: requests.Session,
     models_url: str,
     token: str,
     expected_subscription_name: str,
     extra_headers: dict[str, str] | None = None,
+    wait_timeout: int = 90,
 ) -> list[dict[str, Any]]:
-    """GET /v1/models and assert all returned models belong to the expected subscription."""
-    from tests.ai_gateway.models_as_a_service.utils import build_maas_headers
-
-    headers = build_maas_headers(token=token)
-    if extra_headers:
-        headers.update(extra_headers)
-    response = session.get(url=models_url, headers=headers, timeout=30)
-    return assert_models_response_for_subscription(
-        response=response,
+    """Poll GET /v1/models until models for the expected subscription are listed."""
+    return wait_for_models_listed_for_subscription(
+        session=session,
+        models_url=models_url,
+        token=token,
         expected_subscription_name=expected_subscription_name,
+        extra_headers=extra_headers,
+        wait_timeout=wait_timeout,
     )
 
 

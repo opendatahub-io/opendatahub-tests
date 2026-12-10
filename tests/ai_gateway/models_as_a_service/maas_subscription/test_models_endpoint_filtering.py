@@ -8,6 +8,7 @@ from timeout_sampler import TimeoutSampler
 from tests.ai_gateway.models_as_a_service.maas_subscription.utils import (
     assert_model_info_schema,
     assert_models_response_for_subscription,
+    fetch_and_assert_models_for_subscription,
 )
 from tests.ai_gateway.models_as_a_service.utils import build_maas_headers
 
@@ -39,13 +40,11 @@ class TestListModels:
         maas_subscription_tinyllama_free,
     ) -> None:
         """Verify API key returns only models from its bound subscription."""
-        headers = build_maas_headers(token=api_key_bound_to_free_subscription)
-
-        response = request_session_http.get(url=models_url, headers=headers, timeout=30)
-
         expected_sub = maas_subscription_tinyllama_free.name
-        models = assert_models_response_for_subscription(
-            response=response,
+        models = fetch_and_assert_models_for_subscription(
+            session=request_session_http,
+            models_url=models_url,
+            token=api_key_bound_to_free_subscription,
             expected_subscription_name=expected_sub,
         )
 
