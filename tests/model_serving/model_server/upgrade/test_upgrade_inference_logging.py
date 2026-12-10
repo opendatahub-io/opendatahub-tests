@@ -1,6 +1,7 @@
 import pytest
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 
 from tests.model_serving.model_server.upgrade.utils import (
     capture_isvc_baseline,
@@ -8,6 +9,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     save_baseline_to_configmap,
     verify_inference_generation,
     verify_isvc_pods_not_restarted_against_baseline,
+    verify_upgrade_baseline_exists,
 )
 from tests.model_serving.model_server.utils import (
     verify_inference_response,
@@ -87,6 +89,12 @@ class TestPostUpgradeInferenceLogging:
         5. Send an inference request via the internal HTTP route and verify a
            successful response.
     """
+
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
+    ) -> None:
+        """Verify the inference-logging baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=model_server_upgrade_namespace.name)
 
     @pytest.mark.dependency(name="logging_isvc_exists")
     def test_post_upgrade_logging_isvc_exists(

@@ -1661,7 +1661,8 @@ def admission_check_workload(
 
     if pytestconfig.option.post_upgrade:
         cm = ConfigMap(client=admin_client, name=AC_BASELINE_CM, namespace=namespace)
-        assert cm.exists, f"Baseline ConfigMap '{AC_BASELINE_CM}' not found"
+        if not cm.exists:
+            pytest.skip(f"Cannot look up the workload: baseline ConfigMap '{cm.name}' is missing in '{namespace}'.")
         baseline = json.loads(cm.instance.data["baseline"])
         workload = Workload(client=admin_client, name=baseline["workload_name"], namespace=namespace)
         yield workload

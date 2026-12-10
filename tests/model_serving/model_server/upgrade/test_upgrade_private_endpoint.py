@@ -2,6 +2,7 @@ import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 
 from tests.model_serving.model_server.upgrade.utils import (
     capture_isvc_baseline,
@@ -13,6 +14,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_no_external_route,
     verify_private_endpoint_url,
     verify_serving_runtime_generation,
+    verify_upgrade_baseline_exists,
 )
 from tests.model_serving.model_server.utils import verify_inference_response
 from utilities.constants import Protocols
@@ -96,6 +98,12 @@ class TestPostUpgradePrivateEndpoint:
             namespace=private_endpoint_inference_service_fixture.namespace,
             resource_name=private_endpoint_inference_service_fixture.name,
         )
+
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
+    ) -> None:
+        """Verify the private endpoint baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=model_server_upgrade_namespace.name)
 
     @pytest.mark.dependency(name="private_endpoint_post_exists")
     def test_private_endpoint_post_upgrade_exists(self, private_endpoint_inference_service_fixture):

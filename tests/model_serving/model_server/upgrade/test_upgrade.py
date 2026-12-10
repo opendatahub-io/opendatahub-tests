@@ -2,6 +2,7 @@ import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 
 from tests.model_serving.model_server.upgrade.utils import (
     capture_isvc_baseline,
@@ -11,6 +12,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_isvc_pods_not_restarted_against_baseline,
     verify_model_status_loaded,
     verify_serving_runtime_generation,
+    verify_upgrade_baseline_exists,
 )
 from tests.model_serving.model_server.utils import verify_inference_response
 from utilities.constants import Protocols
@@ -85,6 +87,12 @@ class TestPostUpgradeModelServer:
             namespace=inference_service_fixture.namespace,
             resource_name=inference_service_fixture.name,
         )
+
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
+    ) -> None:
+        """Verify the raw deployment baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=model_server_upgrade_namespace.name)
 
     @pytest.mark.dependency(name="isvc_exists")
     def test_raw_deployment_post_upgrade_inference_exists(self, inference_service_fixture):

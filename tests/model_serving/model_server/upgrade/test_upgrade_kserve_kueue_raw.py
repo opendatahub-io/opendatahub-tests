@@ -7,6 +7,7 @@ import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.deployment import Deployment
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 from ocp_resources.serving_runtime import ServingRuntime
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -27,6 +28,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_inference_generation,
     verify_isvc_pods_not_restarted_against_baseline,
     verify_kserve_kueue_upgrade_inference,
+    verify_upgrade_baseline_exists,
 )
 from utilities.constants import Timeout
 from utilities.general import create_isvc_label_selector_str
@@ -211,6 +213,12 @@ class TestKserveKueueRawPreUpgrade:
 @pytest.mark.post_upgrade
 class TestKserveKueueRawPostUpgrade:
     """Post-upgrade: verify raw ISVC and Kueue gating survived the upgrade."""
+
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, kserve_kueue_upgrade_namespace: Namespace
+    ) -> None:
+        """Verify the raw KServe and Kueue baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=kserve_kueue_upgrade_namespace.name)
 
     @pytest.fixture(scope="class")
     def baseline(

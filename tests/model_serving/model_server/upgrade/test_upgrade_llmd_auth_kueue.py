@@ -1,6 +1,7 @@
 import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
+from ocp_resources.namespace import Namespace
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.model_serving.model_server.llmd.utils import (
@@ -23,6 +24,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_llmisvc_replicas_unchanged,
     verify_llmisvc_restart_counts_unchanged,
     verify_llmisvc_url_unchanged,
+    verify_upgrade_baseline_exists,
 )
 from utilities.kueue_utils import check_gated_pods_and_running_pods
 from utilities.resources.llm_inference_service import LLMInferenceService
@@ -144,6 +146,12 @@ class TestLlmdAuthKueuePostUpgrade:
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
             resource_name=llmisvc_upgrade_auth_and_kueue.name,
         )
+
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, llmisvc_auth_and_kueue_namespace: Namespace
+    ) -> None:
+        """Verify the auth and Kueue llm-d baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=llmisvc_auth_and_kueue_namespace.name)
 
     @pytest.mark.dependency(name="llmisvc_exists")
     def test_llmisvc_exists_post_upgrade(self, llmisvc_upgrade_auth_and_kueue: LLMInferenceService) -> None:

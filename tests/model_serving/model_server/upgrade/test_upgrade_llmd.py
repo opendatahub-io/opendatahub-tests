@@ -1,7 +1,6 @@
 import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
-from ocp_resources.config_map import ConfigMap
 from ocp_resources.gateway import Gateway
 from ocp_resources.namespace import Namespace
 
@@ -10,7 +9,6 @@ from tests.model_serving.model_server.llmd.utils import (
     send_chat_completions,
 )
 from tests.model_serving.model_server.upgrade.utils import (
-    UPGRADE_BASELINE_CM_NAME,
     capture_llmisvc_baseline,
     load_resource_baseline,
     save_baseline_to_configmap,
@@ -27,6 +25,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_llmisvc_replicas_unchanged,
     verify_llmisvc_restart_counts_unchanged,
     verify_llmisvc_url_unchanged,
+    verify_upgrade_baseline_exists,
 )
 from utilities.resources.llm_inference_service import LLMInferenceService
 
@@ -141,15 +140,7 @@ class TestLlmdPostUpgrade:
         self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
     ) -> None:
         """Verify the baseline ConfigMap saved before upgrade is still present."""
-        cm = ConfigMap(
-            client=admin_client, name=UPGRADE_BASELINE_CM_NAME, namespace=model_server_upgrade_namespace.name
-        )
-        if not cm.exists:
-            pytest.fail(
-                reason=f"Pre-upgrade baseline ConfigMap '{cm.name}' not found in namespace '{cm.namespace}'.",
-                pytrace=False,
-            )
-        LOGGER.info(event="[POST-UPGRADE] Baseline ConfigMap found", name=cm.name, namespace=cm.namespace)
+        verify_upgrade_baseline_exists(client=admin_client, namespace=model_server_upgrade_namespace.name)
 
     @pytest.mark.dependency(depends=["llmisvc_exists"])
     def test_generation_unchanged_post_upgrade(

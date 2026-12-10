@@ -912,6 +912,25 @@ def save_baseline_to_configmap(
     ) from last_conflict
 
 
+def verify_upgrade_baseline_exists(
+    client: DynamicClient, namespace: str, cm_name: str = UPGRADE_BASELINE_CM_NAME
+) -> None:
+    """Fail without a traceback if the pre-upgrade baseline ConfigMap is missing.
+
+    Args:
+        client: Kubernetes dynamic client.
+        namespace: Namespace where the pre-upgrade tests saved the ConfigMap.
+        cm_name: Name of the expected baseline ConfigMap.
+    """
+    cm = ConfigMap(client=client, name=cm_name, namespace=namespace)
+    if not cm.exists:
+        pytest.fail(
+            reason=f"Pre-upgrade baseline ConfigMap '{cm.name}' not found in namespace '{cm.namespace}'.",
+            pytrace=False,
+        )
+    LOGGER.info(event="[POST-UPGRADE] Baseline ConfigMap found", name=cm.name, namespace=cm.namespace)
+
+
 @cache
 def load_resource_baseline(
     client: DynamicClient,

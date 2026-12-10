@@ -6,8 +6,11 @@ from ocp_resources.namespace import Namespace
 
 from tests.model_serving.model_server.upgrade.admission_check_upgrade_config import (
     AC_ADMISSION_CHECK_NAME,
+    AC_BASELINE_CM,
     AC_CLUSTER_QUEUE,
+    AC_NAMESPACE,
 )
+from tests.model_serving.model_server.upgrade.utils import verify_upgrade_baseline_exists
 from utilities.constants import Timeout
 from utilities.kueue_utils import (
     ClusterQueue,
@@ -78,6 +81,10 @@ class TestAdmissionCheckPreUpgrade:
 @pytest.mark.post_upgrade
 class TestAdmissionCheckPostUpgrade:
     """Post-upgrade: verify AdmissionCheck still gates, then approve and validate admission."""
+
+    def test_baseline_exists_post_upgrade(self, admin_client: DynamicClient) -> None:
+        """Verify the ConfigMap identifying the pre-upgrade workload survived."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=AC_NAMESPACE, cm_name=AC_BASELINE_CM)
 
     @pytest.mark.dependency(name="ac_exists")
     def test_admission_check_exists(self, admin_client: DynamicClient) -> None:
