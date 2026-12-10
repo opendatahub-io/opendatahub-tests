@@ -13,7 +13,6 @@ from ocp_resources.template import Template
 from pytest_testconfig import config as py_config
 
 from utilities.constants import RHOAI_OPERATOR_NAMESPACE, Containers, RuntimeTemplates
-from utilities.operator_utils import get_cluster_service_version
 from utilities.serving_runtime import get_runtime_image_from_template
 
 pytestmark = [
@@ -30,7 +29,14 @@ _ODH_MLSERVER_CUDA_IMAGE_NAME: str = "odh_mlserver_cuda_image"
 class TestMLServerGPUBuildArtifacts:
     """Validate GPU runtime build artifacts in RHOAI operator CSV and templates."""
 
-    def test_csv_includes_mlserver_cuda_image(self, admin_client: DynamicClient) -> None:
+    @pytest.mark.parametrize(
+        "csv_related_images",
+        [pytest.param({"prefix": "rhods-operator", "namespace": RHOAI_OPERATOR_NAMESPACE}, id="test_operator_csv")],
+        indirect=True,
+    )
+    def test_csv_includes_mlserver_cuda_image(
+        self, admin_client: DynamicClient, csv_images_by_name: dict[str, str]
+    ) -> None:
         """Verify RHOAI operator CSV relatedImages includes MLServer image entries in digest format.
 
         Given the RHOAI operator is installed
@@ -39,15 +45,7 @@ class TestMLServerGPUBuildArtifacts:
         And both images use @sha256: digest format
         And the MLServer and MLServer-CUDA template images match the respective CSV entries.
         """
-        csv = get_cluster_service_version(
-            client=admin_client,
-            prefix="rhods-operator",
-            namespace=RHOAI_OPERATOR_NAMESPACE,
-        )
-
-        related_images = csv.instance.spec.relatedImages
-        assert related_images, "CSV spec.relatedImages is empty"
-        images_by_name: dict[str, str] = {img.name: img.image for img in related_images if hasattr(img, "name")}
+        assert csv_images_by_name, "CSV spec.relatedImages is empty"
 
         applications_namespace: str = py_config["applications_namespace"]
         image_template_pairs = [
@@ -56,10 +54,10 @@ class TestMLServerGPUBuildArtifacts:
         ]
 
         for image_name, template_name in image_template_pairs:
-            assert image_name in images_by_name, (
-                f"Entry '{image_name}' not found in CSV relatedImages. Available: {sorted(images_by_name.keys())}"
+            assert image_name in csv_images_by_name, (
+                f"Entry '{image_name}' not found in CSV relatedImages. Available: {sorted(csv_images_by_name)}"
             )
-            csv_image = images_by_name[image_name]
+            csv_image = csv_images_by_name[image_name]
             assert "@sha256:" in csv_image, f"Image '{csv_image}' does not use @sha256: digest format"
 
             template_image = get_runtime_image_from_template(
