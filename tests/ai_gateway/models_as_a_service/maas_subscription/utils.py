@@ -297,16 +297,16 @@ def wait_for_models_listed_for_subscription(
     sleep: int = 5,
     request_timeout: int = 30,
 ) -> list[dict[str, Any]]:
-    """Poll GET /v1/models until the response satisfies assert_models_response_for_subscription.
+    """Poll GET /v1/models until at least one model is listed for the expected subscription.
 
     maas-api lists only Ready MaaSModelRefs from an informer cache, so models can
     be absent from the first listing right after subscription and model governance
-    are created.
+    are created. Only empty listings and non-200 responses are retried; a non-empty
+    listing that fails subscription scoping fails immediately.
     """
     headers = _models_listing_headers(token=token, extra_headers=extra_headers)
     last_status: int | None = None
     last_model_ids: list[str] = []
-    last_assert_detail = ""
 
     try:
         for response in TimeoutSampler(
@@ -316,6 +316,7 @@ def wait_for_models_listed_for_subscription(
             url=models_url,
             headers=headers,
             timeout=request_timeout,
+            print_func_args=False,
         ):
             last_status = response.status_code
             if response.status_code != 200:
@@ -325,27 +326,26 @@ def wait_for_models_listed_for_subscription(
                     expected_subscription=expected_subscription_name,
                 )
                 continue
-            try:
-                return assert_models_response_for_subscription(
-                    response=response,
-                    expected_subscription_name=expected_subscription_name,
-                )
-            except AssertionError as error:
-                last_assert_detail = str(error)
-                payload = response.json()
-                last_model_ids = [entry.get("id") for entry in (payload.get("data") or []) if entry.get("id")]
+            payload = response.json()
+            models: list[dict[str, Any]] = payload.get("data") or []
+            last_model_ids = [entry.get("id") for entry in models if entry.get("id")]
+            if len(models) < 1:
                 LOGGER.info(
-                    "Polling GET /v1/models — listing not ready yet",
+                    "Polling GET /v1/models — empty listing",
                     expected_subscription=expected_subscription_name,
-                    model_ids=last_model_ids,
-                    detail=last_assert_detail[:200],
                 )
+                continue
+            assert_models_belong_to_subscription(
+                models=models,
+                expected_subscription_name=expected_subscription_name,
+            )
+            return models
     except TimeoutExpiredError:
         pass
 
     raise AssertionError(
         f"Expected at least 1 model for subscription {expected_subscription_name!r} within {wait_timeout}s. "
-        f"Last HTTP status={last_status}, model IDs={last_model_ids}, detail={last_assert_detail[:200]}"
+        f"Last HTTP status={last_status}, model IDs={last_model_ids}"
     )
 
 
