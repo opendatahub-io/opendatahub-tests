@@ -98,6 +98,15 @@ def upgrade_gateway_route_ca_bundle(admin_client: DynamicClient) -> Generator[st
         yield bundle
 
 
+@pytest.fixture(scope="session")
+# Override the parent fixture so all upgrade callers verify gateway TLS.
+def request_session_http(upgrade_gateway_route_ca_bundle: str) -> Generator[requests.Session]:  # noqa: UFN001
+    """Verified HTTP session for every upgrade API-key and inference request."""
+    with verified_maas_session() as session:
+        session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
+        yield session
+
+
 MAAS_UPGRADE_NAMESPACE = "upgrade-maas"
 MAAS_UPGRADE_MODEL_NAME = "upgrade-maas-model-ref"
 MAAS_UPGRADE_AUTH_POLICY_NAME = "upgrade-maas-auth-policy"

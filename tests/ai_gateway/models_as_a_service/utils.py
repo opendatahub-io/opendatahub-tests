@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
 from typing import Any
 from urllib.parse import quote, urlparse
+from urllib.request import getproxies
 
 import requests
 import structlog
@@ -247,7 +248,10 @@ def verified_maas_session() -> Generator[requests.Session]:
         A session using the configured CA bundle, or the default trusted CAs.
     """
     with requests.Session() as session:
+        # Keep netrc credentials from replacing explicit Bearer authentication.
+        session.trust_env = False
         session.verify = os.environ.get("REQUESTS_CA_BUNDLE") or True
+        session.proxies.update(getproxies())
         yield session
 
 
