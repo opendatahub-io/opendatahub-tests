@@ -25,11 +25,11 @@ LOGGER = structlog.get_logger(name=__name__)
 PRIVATE_ENDPOINT_UPGRADE_NAMESPACE = "upgrade-pvt-ep"
 
 
+@pytest.mark.pre_upgrade
 @pytest.mark.parametrize("model_server_upgrade_namespace", [PRIVATE_ENDPOINT_UPGRADE_NAMESPACE], indirect=True)
 class TestPreUpgradePrivateEndpoint:
     """Pre-upgrade tests for private endpoint (internal-only) model serving."""
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(name="private_endpoint_isvc_created")
     def test_private_endpoint_pre_upgrade_exists(self, private_endpoint_inference_service_fixture):
         """Verify private endpoint InferenceService exists before upgrade"""
@@ -37,13 +37,11 @@ class TestPreUpgradePrivateEndpoint:
             f"InferenceService {private_endpoint_inference_service_fixture.name} does not exist"
         )
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_isvc_created"])
     def test_private_endpoint_pre_upgrade_internal_url(self, private_endpoint_inference_service_fixture):
         """Verify InferenceService has internal cluster URL format before upgrade"""
         verify_private_endpoint_url(isvc=private_endpoint_inference_service_fixture)
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_isvc_created"])
     def test_private_endpoint_pre_upgrade_no_external_route(
         self,
@@ -53,7 +51,6 @@ class TestPreUpgradePrivateEndpoint:
         """Verify no external Route exists for private InferenceService before upgrade"""
         verify_no_external_route(client=admin_client, isvc=private_endpoint_inference_service_fixture)
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_isvc_created"])
     def test_private_endpoint_pre_upgrade_inference(self, private_endpoint_inference_service_fixture):
         """Verify internal model inference before upgrade"""
@@ -65,7 +62,6 @@ class TestPreUpgradePrivateEndpoint:
             use_default_query=True,
         )
 
-    @pytest.mark.pre_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_isvc_created"])
     def test_save_private_endpoint_baseline(
         self,
@@ -85,6 +81,7 @@ class TestPreUpgradePrivateEndpoint:
         )
 
 
+@pytest.mark.post_upgrade
 @pytest.mark.parametrize("model_server_upgrade_namespace", [PRIVATE_ENDPOINT_UPGRADE_NAMESPACE], indirect=True)
 class TestPostUpgradePrivateEndpoint:
     """Post-upgrade tests for private endpoint (internal-only) model serving."""
@@ -100,7 +97,6 @@ class TestPostUpgradePrivateEndpoint:
             resource_name=private_endpoint_inference_service_fixture.name,
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="private_endpoint_post_exists")
     def test_private_endpoint_post_upgrade_exists(self, private_endpoint_inference_service_fixture):
         """Verify private endpoint InferenceService exists after upgrade"""
@@ -108,13 +104,11 @@ class TestPostUpgradePrivateEndpoint:
             f"InferenceService {private_endpoint_inference_service_fixture.name} does not exist after upgrade"
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_internal_url_preserved(self, private_endpoint_inference_service_fixture):
         """Verify internal cluster URL format is preserved after upgrade"""
         verify_private_endpoint_url(isvc=private_endpoint_inference_service_fixture)
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_still_no_external_route(
         self,
@@ -124,7 +118,6 @@ class TestPostUpgradePrivateEndpoint:
         """Verify no external Route was accidentally created during upgrade"""
         verify_no_external_route(client=admin_client, isvc=private_endpoint_inference_service_fixture)
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_not_modified(self, private_endpoint_inference_service_fixture, baseline):
         """Verify InferenceService is not modified during upgrade"""
@@ -133,7 +126,6 @@ class TestPostUpgradePrivateEndpoint:
             expected_generation=baseline["isvc_observed_generation"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_runtime_not_modified(
         self, private_endpoint_inference_service_fixture, baseline
@@ -144,7 +136,6 @@ class TestPostUpgradePrivateEndpoint:
             expected_generation=baseline["runtime_generation"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_inference(self, private_endpoint_inference_service_fixture):
         """Verify internal model inference after upgrade"""
@@ -156,7 +147,6 @@ class TestPostUpgradePrivateEndpoint:
             use_default_query=True,
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_internal_url_accessible(self, private_endpoint_inference_service_fixture):
         """Verify internal URL is accessible and properly formatted after upgrade"""
@@ -165,7 +155,6 @@ class TestPostUpgradePrivateEndpoint:
             f"Internal URL '{internal_url}' does not contain 'svc.cluster.local'"
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["private_endpoint_post_exists"])
     def test_private_endpoint_post_upgrade_pods_not_restarted(
         self,

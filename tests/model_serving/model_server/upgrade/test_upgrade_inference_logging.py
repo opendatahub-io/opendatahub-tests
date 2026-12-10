@@ -70,6 +70,7 @@ class TestPreUpgradeInferenceLogging:
         assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
 
 
+@pytest.mark.post_upgrade
 class TestPostUpgradeInferenceLogging:
     """Validate a logging-enabled raw deployment ISVC survives an operator upgrade without a rollout.
 
@@ -87,7 +88,6 @@ class TestPostUpgradeInferenceLogging:
            successful response.
     """
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(name="logging_isvc_exists")
     def test_post_upgrade_logging_isvc_exists(
         self,
@@ -96,7 +96,6 @@ class TestPostUpgradeInferenceLogging:
         """Test that the logging-enabled ISVC exists after upgrade"""
         assert logging_inference_service_fixture.exists
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_isvc_not_modified(
         self,
@@ -114,7 +113,6 @@ class TestPostUpgradeInferenceLogging:
             expected_generation=baseline["isvc_observed_generation"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_pods_not_restarted(
         self,
@@ -133,7 +131,6 @@ class TestPostUpgradeInferenceLogging:
             baseline_restart_counts=baseline["pod_restart_counts"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_agent_sidecar_present(
         self,
@@ -143,7 +140,6 @@ class TestPostUpgradeInferenceLogging:
         """Verify the kserve-agent sidecar is still present in the predictor pod after upgrade"""
         wait_for_isvc_agent_sidecar(client=admin_client, isvc=logging_inference_service_fixture)
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_isvc_inference(
         self,
