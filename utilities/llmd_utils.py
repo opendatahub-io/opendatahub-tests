@@ -5,11 +5,16 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any, ClassVar, Protocol
 
+import pytest
 import structlog
+from kubernetes.client.exceptions import ApiException
 from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.gateway import Gateway
+from ocp_resources.node import Node
 from ocp_resources.route import Route
 from timeout_sampler import TimeoutWatch
+from urllib3.exceptions import HTTPError
 
 from utilities.constants import Timeout
 from utilities.image_constants import SharedImages
@@ -260,6 +265,45 @@ def create_llmisvc_from_config(
         yield llm_service
 
 
+def skip_vllm_cpu_on_arm64(client: DynamicClient, container_image: str | None) -> None:
+    """Skip CPU vLLM deployments when the cluster runs on arm64.
+
+    ``SharedImages.VLLM_CPU`` (registry.redhat.io/rhaiis/vllm-cpu-rhel9)
+    publishes an amd64-only manifest. On arm64 nodes the pod is unschedulable
+    (no matching manifest for linux/arm64), the LLMInferenceService never
+    becomes Ready, and the test fails on a 15-minute setup timeout that gives
+    no hint of the real cause.
+
+    The check only runs for the CPU vLLM image; GPU runtimes are unaffected.
+
+    TODO: Remove this skip and the arm64 special case once a multi-arch
+    (amd64 + arm64) vLLM CPU image is available. When it is, update
+    ``SharedImages.VLLM_CPU`` to that image and delete this helper and its
+    call in ``create_llmisvc``.
+
+    Args:
+        client: Kubernetes dynamic client.
+        container_image: Container image requested for the LLMInferenceService.
+    """
+    if container_image != SharedImages.VLLM_CPU:
+        return
+
+    try:
+        architectures = {node.instance.status.nodeInfo.architecture for node in Node.get(client=client)}
+    except (ApiException, HTTPError, ResourceNotFoundError, AttributeError) as error:
+        LOGGER.warning(f"Unable to determine cluster architecture: {error}; not skipping")
+        return
+
+    if architectures == {"arm64"}:
+        pytest.skip(
+            reason=(
+                "arm64 cluster detected: the vLLM CPU image is amd64-only, so the "
+                "LLMInferenceService cannot become Ready. Remove this skip when a "
+                "multi-arch vLLM CPU image is available."
+            )
+        )
+
+
 @contextmanager
 def create_llmisvc(
     client: DynamicClient,
@@ -325,6 +369,8 @@ def create_llmisvc(
     Yields:
         LLMInferenceService: LLMInferenceService object
     """
+    skip_vllm_cpu_on_arm64(client=client, container_image=container_image)
+
     if labels is None:
         labels = {}
 
@@ -363,12 +409,12 @@ def create_llmisvc(
 
     if container_env is None:
         container_env = [{"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"}]
-        # Add FIPS-compatible env vars for vLLM CPU image
+        # CPU vLLM tuning. The previous pierdipi image also needed
+        # VLLM_ADDITIONAL_ARGS="--ssl-ciphers ECDHE+AESGCM:DHE+AESGCM" for FIPS;
+        # the supported rhaiis/vllm-cpu-rhel9 build is FIPS-capable and rejects
+        # that flag ("vllm: error: unrecognized arguments: --ssl-ciphers ...").
         if container_image == SharedImages.VLLM_CPU:
-            container_env.extend([
-                {"name": "VLLM_ADDITIONAL_ARGS", "value": "--ssl-ciphers ECDHE+AESGCM:DHE+AESGCM"},
-                {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "4"},
-            ])
+            container_env.append({"name": "VLLM_CPU_KVCACHE_SPACE", "value": "4"})
     template_config: dict[str, Any] = {"configRef": config_refs["template_ref"]}
 
     if any([
