@@ -1,9 +1,12 @@
+import os
+
 import structlog
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError, ResourceNotUniqueError
 from ocp_resources.cluster_service_version import ClusterServiceVersion
 from ocp_resources.namespace import Namespace
 from ocp_resources.operator_group import OperatorGroup
+from ocp_resources.resource import skip_existing_resource_creation_teardown
 from ocp_resources.subscription import Subscription
 from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutExpiredError
@@ -110,8 +113,18 @@ def uninstall_operator(
         for csv in ClusterServiceVersion.get(client=admin_client, namespace=operator_namespace):
             if not csv.name.startswith(name):
                 continue
-            # Fire the delete without waiting, then poll once: chaining a blocking ``clean_up``
-            # and a ``wait_deleted`` would spend up to twice ``timeout`` on one CSV.
-            csv.delete(wait=False, timeout=timeout)
-            if not csv.wait_deleted(timeout=timeout):
+            # ``clean_up`` honours SKIP_RESOURCE_TEARDOWN for debug runs, ``delete`` does not; keep the
+            # exclusion and only poll when the CSV is actually expected to go. Firing the delete without
+            # waiting keeps a single ``timeout`` budget per CSV instead of stacking a blocking call on top.
+            skip_teardown = os.environ.get("SKIP_RESOURCE_TEARDOWN")
+            retained_for_debug = bool(skip_teardown) and bool(
+                skip_existing_resource_creation_teardown(
+                    resource=csv,
+                    export_str="SKIP_RESOURCE_TEARDOWN",
+                    user_exported_args=skip_teardown,
+                    check_exists=False,
+                )
+            )
+            csv.clean_up(wait=False, timeout=timeout)
+            if not retained_for_debug and not csv.wait_deleted(timeout=timeout):
                 raise TimeoutExpiredError(f"CSV {csv.name} in {operator_namespace} was not deleted within {timeout}s")
