@@ -75,10 +75,12 @@ def uninstall_operator(
     Args:
         admin_client: Cluster client with admin privileges.
         name: Name of the operator (its Subscription name) to uninstall.
-        timeout: Seconds to wait for the CSV to be deleted.
+        timeout: Budget in seconds for each teardown step: the Subscription, then the
+            namespace or the operator's CSVs, depending on ``clean_up_namespace``.
         operator_namespace: Namespace holding the Subscription and OperatorGroup.
             Defaults to the operator name.
-        clean_up_namespace: Delete the operator namespace once the CSV is gone.
+        clean_up_namespace: Delete the operator namespace after the Subscription is gone.
+            If False, keep the namespace and delete the operator's CSVs instead.
 
     Raises:
         TimeoutExpiredError: If the Subscription is not deleted, or the namespace (or,
@@ -108,6 +110,8 @@ def uninstall_operator(
         for csv in ClusterServiceVersion.get(client=admin_client, namespace=operator_namespace):
             if not csv.name.startswith(name):
                 continue
-            csv.clean_up(wait=True, timeout=timeout)
+            # Fire the delete without waiting, then poll once: chaining a blocking ``clean_up``
+            # and a ``wait_deleted`` would spend up to twice ``timeout`` on one CSV.
+            csv.delete(wait=False, timeout=timeout)
             if not csv.wait_deleted(timeout=timeout):
                 raise TimeoutExpiredError(f"CSV {csv.name} in {operator_namespace} was not deleted within {timeout}s")
