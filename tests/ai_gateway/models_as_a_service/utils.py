@@ -4,7 +4,7 @@ import os
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, urlparse
 
 import requests
@@ -662,6 +662,16 @@ def verify_chat_completions(
     return response
 
 
+class StreamingUsage(NamedTuple):
+    """Usage reported by a streaming chat-completions call's terminal usage event."""
+
+    model: str
+    total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
 def verify_streaming_chat_completions(
     request_session_http: requests.Session,
     model_url: str,
@@ -674,7 +684,7 @@ def verify_streaming_chat_completions(
     request_timeout_seconds: int = 60,
     log_prefix: str = "MaaS streaming",
     max_sse_lines: int = 1000,
-) -> tuple[str, int]:
+) -> StreamingUsage:
     """Verify a streaming (SSE) /v1/chat/completions call and return its reported usage.
 
     Sends `stream: true` with `stream_options.include_usage: true` so the stream's terminal
@@ -697,8 +707,10 @@ def verify_streaming_chat_completions(
         max_sse_lines: Upper bound on SSE lines consumed, so a runaway stream fails loudly.
 
     Returns:
-        The model name reported by the streamed chunks and the total tokens from the
-        terminal usage event.
+        The model name reported by the streamed chunks and the usage from the terminal usage
+        event: total, prompt (input), completion (output), and cached tokens. cached_tokens is
+        0 when the server omits usage.prompt_tokens_details (e.g. --enable-prompt-tokens-details
+        not set) or reports no cache hit.
 
     Raises:
         AssertionError: If the response is not a 200 event-stream, produces no content, or
@@ -719,6 +731,9 @@ def verify_streaming_chat_completions(
     streamed_model = ""
     streamed_content = ""
     usage_total_tokens: int | None = None
+    usage_prompt_tokens: int | None = None
+    usage_completion_tokens: int | None = None
+    usage_cached_tokens = 0
     done_received = False
 
     with request_session_http.post(
@@ -767,8 +782,20 @@ def verify_streaming_chat_completions(
                         f"Streaming usage total_tokens={usage_total_tokens} does not match "
                         f"prompt_tokens={prompt_tokens} + completion_tokens={completion_tokens}"
                     )
+                    usage_prompt_tokens = prompt_tokens
+                    usage_completion_tokens = completion_tokens
 
-    LOGGER.info(f"{log_prefix}: streaming model={streamed_model!r} total_tokens={usage_total_tokens}")
+                prompt_tokens_details = usage.get("prompt_tokens_details")
+                if isinstance(prompt_tokens_details, dict):
+                    cached_tokens = prompt_tokens_details.get("cached_tokens")
+                    if isinstance(cached_tokens, int):
+                        usage_cached_tokens = cached_tokens
+
+    LOGGER.info(
+        f"{log_prefix}: streaming model={streamed_model!r} total_tokens={usage_total_tokens} "
+        f"prompt_tokens={usage_prompt_tokens} completion_tokens={usage_completion_tokens} "
+        f"cached_tokens={usage_cached_tokens}"
+    )
 
     assert done_received, "Streaming response ended without a [DONE] event"
     assert streamed_model, "Streaming response did not report a 'model' field"
@@ -777,8 +804,18 @@ def verify_streaming_chat_completions(
         "Streaming response did not report positive token usage; expected stream_options.include_usage "
         f"to produce a terminal event with usage.total_tokens, got {usage_total_tokens!r}"
     )
+    assert usage_prompt_tokens is not None and usage_completion_tokens is not None, (
+        "Streaming response's terminal usage event did not report both prompt_tokens and "
+        f"completion_tokens; got usage with total_tokens={usage_total_tokens!r}"
+    )
 
-    return streamed_model, usage_total_tokens
+    return StreamingUsage(
+        model=streamed_model,
+        total_tokens=usage_total_tokens,
+        prompt_tokens=usage_prompt_tokens,
+        completion_tokens=usage_completion_tokens,
+        cached_tokens=usage_cached_tokens,
+    )
 
 
 def assert_mixed_200_and_429(
@@ -958,6 +995,85 @@ def get_total_tokens(resp: Response, *, fail_if_missing: bool = False) -> int | 
             f"Token usage not found in header or JSON body; headers={dict(resp.headers)} body={resp.text[:500]}"
         )
     return None
+
+
+class TokenUsageBreakdown(NamedTuple):
+    """Prompt (input), completion (output), and cached token counts from a response's usage object."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
+def get_token_usage_breakdown(resp: Response, *, fail_if_missing: bool = False) -> TokenUsageBreakdown | None:
+    """Extract prompt, completion, and cached token usage from a MaaS response's JSON body.
+
+    cached_tokens comes from usage.prompt_tokens_details.cached_tokens, which the upstream model
+    only reports when prompt-tokens-details reporting is enabled on the server; it defaults to 0
+    when that field is absent, matching the MaaS gateway's own fallback for the Loki
+    tokens_cached usage-log field.
+
+    Args:
+        resp: HTTP response returned by a MaaS inference endpoint.
+        fail_if_missing: If True, raise AssertionError when prompt/completion token usage cannot
+            be extracted.
+
+    Returns:
+        A TokenUsageBreakdown if available, otherwise None.
+
+    Raises:
+        AssertionError: If fail_if_missing=True and prompt/completion token usage cannot be
+            extracted.
+    """
+    try:
+        body: Any = resp.json()
+    except ValueError:
+        if fail_if_missing:
+            raise AssertionError(
+                "Token usage not found: response body is not JSON; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')}"
+            ) from None
+        return None
+
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        if fail_if_missing:
+            body_keys = sorted(body) if isinstance(body, dict) else type(body).__name__
+            raise AssertionError(
+                "Response body has no 'usage' object; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')} body_keys={body_keys}"
+            )
+        return None
+
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_tokens = usage.get("completion_tokens")
+    if not isinstance(prompt_tokens, int) or not isinstance(completion_tokens, int):
+        if fail_if_missing:
+            missing_fields = [
+                field_name
+                for field_name, field_value in (
+                    ("usage.prompt_tokens", prompt_tokens),
+                    ("usage.completion_tokens", completion_tokens),
+                )
+                if not isinstance(field_value, int)
+            ]
+            raise AssertionError(
+                f"Token usage missing from response body: {missing_fields}; usage_keys={sorted(usage)}"
+            )
+        return None
+
+    cached_tokens = 0
+    prompt_tokens_details = usage.get("prompt_tokens_details")
+    if isinstance(prompt_tokens_details, dict):
+        cached_value = prompt_tokens_details.get("cached_tokens")
+        if isinstance(cached_value, int):
+            cached_tokens = cached_value
+
+    return TokenUsageBreakdown(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cached_tokens=cached_tokens,
+    )
 
 
 def maas_gateway_listeners(hostname: str) -> list[dict[str, Any]]:

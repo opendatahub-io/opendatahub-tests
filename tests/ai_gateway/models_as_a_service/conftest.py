@@ -769,6 +769,21 @@ def maas_inference_service_tinyllama_modelcar(
                 "limits": {"cpu": "2", "memory": "12Gi"},
                 "requests": {"cpu": "1", "memory": "8Gi"},
             },
+            container_env=[
+                {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+                # --enable-prefix-caching is also vLLM's default; made explicit here because the
+                # usage-logs tests rely on repeated prompts producing a real cache hit.
+                # --enable-prompt-tokens-details makes vLLM report usage.prompt_tokens_details
+                # .cached_tokens, which the MaaS gateway's usage-logs pipeline surfaces as the
+                # Loki tokens_cached field; without it, that field is always "0" regardless of
+                # whether a cache hit actually occurred.
+                {
+                    "name": "VLLM_ADDITIONAL_ARGS",
+                    "value": "--ssl-ciphers ECDHE+AESGCM:DHE+AESGCM "
+                    "--enable-prefix-caching --enable-prompt-tokens-details",
+                },
+                {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "4"},
+            ],
             wait=False,
             timeout=900,
         ) as llm_service,
@@ -1548,6 +1563,12 @@ def minimal_subscription_for_modelcar(
 
     Without this, maas-api's CreateAPIKey handler rejects token minting with
     "no matching subscription found for user" even when a MaaSAuthPolicy is in place.
+
+    The quota must stay well above what the usage-logs tests sharing this class-scoped
+    subscription can consume: both the non-streaming and streaming tests send
+    USAGE_LOGS_INFERENCE_CALLS calls each with the long USAGE_LOGS_CACHE_HIT_PROMPT (~177
+    tokens) and max_tokens=50, so their combined usage (up to ~1362 tokens) can land inside
+    the same 1-minute Limitador window and trip a too-tight quota with a spurious 429.
     """
     sub_name = f"e2e-authz-modelcar-sub-{generate_random_name()}"
     with create_maas_subscription(
@@ -1557,7 +1578,7 @@ def minimal_subscription_for_modelcar(
         owner_group_name="system:authenticated",
         model_name=maas_model_tinyllama_modelcar.name,
         model_namespace=maas_model_tinyllama_modelcar.namespace,
-        tokens_per_minute=1000,
+        tokens_per_minute=5000,
         window="1m",
         priority=0,
         teardown=True,
