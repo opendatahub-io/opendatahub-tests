@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from typing import Any
 
 import structlog
@@ -96,6 +97,72 @@ def get_isvc_pod(admin_client: DynamicClient, isvc: InferenceService) -> Pod:
     if not pods:
         raise RuntimeError(f"No pods found for InferenceService {isvc.name}")
     return pods[0]
+
+
+def wait_for_isvc_container(
+    admin_client: DynamicClient,
+    isvc: InferenceService,
+    wait_timeout: int,
+    sleep: int,
+    container_name: str = KSERVE_CONTAINER,
+) -> tuple[Pod | None, dict[str, Any]]:
+    """Wait until a named container of the ISVC predictor pod settles.
+
+    Samples the pod state until the container is running or until it
+    settles into CrashLoopBackOff. Never raises on timeout; the last
+    observed state is returned so callers can characterize degraded
+    pods instead of crashing on the first failed exec.
+
+    Args:
+        admin_client: Kubernetes dynamic client.
+        isvc: InferenceService whose predictor pod is sampled.
+        wait_timeout: Total wait budget in seconds.
+        sleep: Poll interval in seconds.
+        container_name: Container to observe.
+
+    Returns:
+        Tuple of (pod, state). ``pod`` is None when no pod was seen.
+        ``state`` has keys running, restart_count, waiting_reason and
+        terminated_reason.
+    """
+    state: dict[str, Any] = {
+        "running": False,
+        "ready": False,
+        "restart_count": 0,
+        "waiting_reason": None,
+        "terminated_reason": None,
+    }
+    pod: Pod | None = None
+    consecutive_running = 0
+    deadline = time.monotonic() + wait_timeout
+    while time.monotonic() < deadline:
+        pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc) or []
+        if pods:
+            pod = pods[0]
+            statuses = {status.get("name"): status for status in pod.instance.status.get("containerStatuses", [])}
+            container_status = statuses.get(container_name)
+            if container_status:
+                container_state = container_status.get("state", {}) or {}
+                waiting = container_state.get("waiting") or {}
+                terminated = container_state.get("terminated") or {}
+                running = bool(container_state.get("running"))
+                state = {
+                    "running": running,
+                    "ready": bool(container_status.get("ready")),
+                    "restart_count": container_status.get("restartCount", 0),
+                    "waiting_reason": waiting.get("reason"),
+                    "terminated_reason": None if running else terminated.get("reason"),
+                }
+                consecutive_running = consecutive_running + 1 if running else 0
+                # A doomed startup runs briefly before exiting, so require a
+                # sustained running window before treating the container as
+                # serving; six samples equal roughly 30 seconds at a 5s poll.
+                if consecutive_running >= 6 or state["waiting_reason"] == "CrashLoopBackOff":
+                    break
+            else:
+                consecutive_running = 0
+        time.sleep(sleep)
+    return pod, state
 
 
 def exec_in_pod(pod: Pod, command: list[str]) -> str:
