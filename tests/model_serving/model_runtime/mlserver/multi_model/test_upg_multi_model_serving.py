@@ -23,8 +23,10 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     EXPECTED_MODEL_COUNT,
     ISVC_READY_TIMEOUT_SEC,
     MODEL_NAMES,
+    MULTI_MODEL_PVC_SIZE,
     MULTI_MODEL_UPG_NS,
     POLL_INTERVAL_SEC,
+    S3_PATH_10_MODEL,
     SKLEARN_IRIS_PAYLOAD,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
@@ -33,6 +35,7 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     v2_infer,
     v2_repository_index,
 )
+from utilities.constants import KServeDeploymentType
 from utilities.infra import get_pods_by_isvc_label
 
 LOGGER = structlog.get_logger(name=__name__)
@@ -44,26 +47,51 @@ LOGGER = structlog.get_logger(name=__name__)
 
 pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_config")]
 
+_NS_PARAM = pytest.mark.parametrize(
+    argnames="model_namespace",
+    argvalues=[pytest.param({"name": MULTI_MODEL_UPG_NS})],
+    indirect=True,
+)
+
+_MULTI_MODEL_PARAMS = pytest.mark.parametrize(
+    argnames=(
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    argvalues=[
+        pytest.param(
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="multi-model-pvc",
+        )
+    ],
+    indirect=True,
+)
+
 
 @pytest.mark.tier3
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_UPG_NS})],
-    indirect=True,
-)
+@_NS_PARAM
 class TestServingRuntimeUpgrade:
     """Upgrade tests for MLServer ServingRuntime template persistence."""
 
     @pytest.mark.pre_upgrade
     @pytest.mark.order(1)
     @pytest.mark.dependency(name="TC-UPG-001-pre")
+    @_MULTI_MODEL_PARAMS
     def test_tc_upg_001_pre(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        multi_model_inference_service: InferenceService,
+        mlserver_serving_runtime: ServingRuntime,
+        mlserver_pvc_inference_service: InferenceService,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
         """Create resources and capture ServingRuntime baseline before upgrade.
@@ -75,7 +103,7 @@ class TestServingRuntimeUpgrade:
         Then: The ServingRuntime exists and the snapshot is saved for
             post-upgrade comparison.
         """
-        runtime = multi_model_serving_runtime
+        runtime = mlserver_serving_runtime
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist"
         LOGGER.info(
             "Pre-upgrade ServingRuntime snapshot captured",
@@ -86,11 +114,16 @@ class TestServingRuntimeUpgrade:
     @pytest.mark.post_upgrade
     @pytest.mark.order(2)
     @pytest.mark.dependency(name="TC-UPG-001")
+    @pytest.mark.parametrize(
+        "mlserver_serving_runtime",
+        [pytest.param({"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT})],
+        indirect=True,
+    )
     def test_tc_upg_001(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
+        mlserver_serving_runtime: ServingRuntime,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
         """Verify ServingRuntime template persists through RHOAI platform upgrade.
@@ -105,7 +138,7 @@ class TestServingRuntimeUpgrade:
             (excluding resourceVersion), the opendatahub.io/support-status
             annotation is preserved, and the ServingRuntime shows a usable status.
         """
-        runtime = multi_model_serving_runtime
+        runtime = mlserver_serving_runtime
 
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist after upgrade"
 
@@ -170,11 +203,12 @@ class TestServingRuntimeUpgrade:
     @pytest.mark.post_upgrade
     @pytest.mark.order(3)
     @pytest.mark.dependency(name="TC-UPG-002", depends=["TC-UPG-001"])
+    @_MULTI_MODEL_PARAMS
     def test_tc_upg_002(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify InferenceService readiness and model inference post-upgrade.
 
@@ -188,7 +222,7 @@ class TestServingRuntimeUpgrade:
             comparison but not asserted — the expected target image version
             is environment-specific and not available to the test framework.
         """
-        isvc = multi_model_inference_service
+        isvc = mlserver_pvc_inference_service
 
         # Check ISVC Ready condition
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])

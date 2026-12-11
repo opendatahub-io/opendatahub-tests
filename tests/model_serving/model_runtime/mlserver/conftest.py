@@ -19,6 +19,7 @@ from kubernetes.dynamic import DynamicClient
 from ocp_resources.cluster_version import ClusterVersion
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.namespace import Namespace
+from ocp_resources.persistent_volume_claim import PersistentVolumeClaim
 from ocp_resources.pod import Pod
 from ocp_resources.resource import get_client
 from ocp_resources.secret import Secret
@@ -40,6 +41,7 @@ from utilities.constants import (
     ModelInferenceRuntime,
     RuntimeTemplates,
 )
+from utilities.general import download_model_data
 from utilities.inference_utils import create_isvc
 from utilities.infra import get_pods_by_isvc_label
 from utilities.serving_runtime import ServingRuntimeFromTemplate
@@ -153,12 +155,14 @@ def mlserver_inference_service(
         InferenceService: A configured InferenceService resource.
     """
     params = request.param
+    storage_uri = params.get("storage_uri") or s3_models_storage_uri
+
     service_config = {
         "client": admin_client,
         "name": params.get("name"),
         "namespace": model_namespace.name,
         "runtime": mlserver_serving_runtime.name,
-        "storage_uri": s3_models_storage_uri,
+        "storage_uri": storage_uri,
         "model_format": params.get(
             "model_format", mlserver_serving_runtime.instance.spec.supportedModelFormats[0].name
         ),
@@ -170,9 +174,12 @@ def mlserver_inference_service(
 
     gpu_count = params.get("gpu_count", 0)
     timeout = params.get("timeout")
-    min_replicas = params.get("min-replicas")
+    min_replicas = params.get("min_replicas")
 
-    resources = copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
+    if params.get("resources"):
+        resources = copy.deepcopy(params["resources"])
+    else:
+        resources = copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
     if gpu_count > 0:
         accelerator = (supported_accelerator_type or "").lower()
         identifier = MLSERVER_ACCELERATOR_IDENTIFIER.get(accelerator, Labels.Nvidia.NVIDIA_COM_GPU)
@@ -182,6 +189,12 @@ def mlserver_inference_service(
     service_config["resources"] = resources
     service_config["volumes"] = copy.deepcopy(PREDICT_RESOURCES["volumes"])
     service_config["volumes_mounts"] = copy.deepcopy(PREDICT_RESOURCES["volume_mounts"])
+
+    if params.get("labels"):
+        service_config["labels"] = copy.deepcopy(params["labels"])
+
+    if params.get("model_env_variables"):
+        service_config["model_env_variables"] = copy.deepcopy(params["model_env_variables"])
 
     if timeout:
         service_config["timeout"] = timeout
@@ -215,6 +228,155 @@ def mlserver_model_service_account(admin_client: DynamicClient, kserve_s3_secret
         secrets=[{"name": kserve_s3_secret.name}],
     ) as sa:
         yield sa
+
+
+@pytest.fixture(scope="class")
+def mlserver_model_pvc(
+    request: pytest.FixtureRequest,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+) -> Generator[PersistentVolumeClaim, Any, Any]:
+    """Create a PersistentVolumeClaim for storing MLServer model data.
+
+    Args:
+        request: Pytest request with parameters:
+            - pvc-size: Size of the PVC (e.g., "5Gi")
+            - access-modes: Access mode (default: "ReadWriteOnce")
+            - storage-class-name: Optional storage class
+        admin_client: Kubernetes admin client
+        model_namespace: Namespace for the PVC
+
+    Yields:
+        PersistentVolumeClaim: Created PVC resource
+    """
+    pvc_kwargs: dict[str, Any] = {
+        "name": "mlserver-model-pvc",
+        "namespace": model_namespace.name,
+        "client": admin_client,
+        "size": request.param["pvc-size"],
+        "accessmodes": request.param.get("access-modes", "ReadWriteOnce"),
+    }
+    if storage_class_name := request.param.get("storage-class-name"):
+        pvc_kwargs["storage_class"] = storage_class_name
+
+    with PersistentVolumeClaim(**pvc_kwargs) as pvc:
+        yield pvc
+
+
+@pytest.fixture(scope="class")
+def mlserver_pvc_downloaded_model_data(
+    request: pytest.FixtureRequest,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    mlserver_model_pvc: PersistentVolumeClaim,
+    kserve_s3_secret: Secret,
+    models_s3_bucket_name: str,
+    models_s3_bucket_endpoint: str,
+    models_s3_bucket_region: str,
+) -> str:
+    """Download MLServer model data from S3 bucket into the PVC.
+
+    Args:
+        request: Pytest request with parameters:
+            - model-dir: Path in S3 bucket (e.g., "sklearn")
+        admin_client: Kubernetes admin client
+        model_namespace: Namespace for the download job
+        mlserver_model_pvc: PVC to download into
+        kserve_s3_secret: Secret containing S3 credentials in the model namespace
+        models_s3_bucket_name: S3 bucket name
+        models_s3_bucket_endpoint: S3 endpoint URL
+        models_s3_bucket_region: S3 region
+
+    Returns:
+        str: Model path within the PVC (used in storage_uri)
+    """
+    return download_model_data(
+        client=admin_client,
+        model_namespace=model_namespace.name,
+        credentials_secret_name=kserve_s3_secret.name,
+        model_pvc_name=mlserver_model_pvc.name,
+        bucket_name=models_s3_bucket_name,
+        aws_endpoint_url=models_s3_bucket_endpoint,
+        aws_default_region=models_s3_bucket_region,
+        model_path=request.param["model-dir"],
+        use_sub_path=True,
+        restricted_scc_init=True,
+    )
+
+
+@pytest.fixture(scope="class")
+def mlserver_pvc_inference_service(
+    request: pytest.FixtureRequest,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    mlserver_serving_runtime: ServingRuntime,
+    mlserver_model_pvc: PersistentVolumeClaim,
+    mlserver_pvc_downloaded_model_data: str,
+    mlserver_model_service_account: ServiceAccount,
+) -> Generator[InferenceService, Any, Any]:
+    """Create an MLServer InferenceService using PVC storage.
+
+    Args:
+        request: Pytest request with parameters:
+            - name: InferenceService name
+            - deployment_mode: Deployment mode (default: STANDARD)
+            - enable_external_route: Expose the ISVC through a route
+            - resources: Optional resource override
+            - labels: Optional labels
+            - wait: Wait for the ISVC to become ready
+            - wait_for_predictor_pods: Wait for predictor pods
+            - timeout: Optional timeout in seconds
+            - min_replicas: Optional minimum replicas
+        admin_client: Kubernetes admin client
+        model_namespace: Namespace for the InferenceService
+        mlserver_serving_runtime: MLServer runtime
+        mlserver_model_pvc: PVC containing the model
+        mlserver_pvc_downloaded_model_data: Model path within the PVC
+        mlserver_model_service_account: Service account for the predictor
+
+    Yields:
+        InferenceService: Created InferenceService resource
+    """
+    params = request.param
+    deployment_mode = params.get("deployment_mode", KServeDeploymentType.STANDARD)
+    storage_uri = f"pvc://{mlserver_model_pvc.name}/{mlserver_pvc_downloaded_model_data}"
+
+    if params.get("resources"):
+        resources = copy.deepcopy(params["resources"])
+    else:
+        resources = copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
+
+    isvc_kwargs: dict[str, Any] = {
+        "client": admin_client,
+        "name": params["name"],
+        "namespace": model_namespace.name,
+        "runtime": mlserver_serving_runtime.name,
+        "storage_uri": storage_uri,
+        "model_format": params.get(
+            "model_format", mlserver_serving_runtime.instance.spec.supportedModelFormats[0].name
+        ),
+        "model_service_account": mlserver_model_service_account.name,
+        "deployment_mode": deployment_mode,
+        "external_route": params.get("enable_external_route", False),
+        "resources": resources,
+        "wait": params.get("wait", True),
+        "wait_for_predictor_pods": params.get("wait_for_predictor_pods", True),
+    }
+
+    if params.get("labels"):
+        isvc_kwargs["labels"] = copy.deepcopy(params["labels"])
+
+    if params.get("model_env_variables"):
+        isvc_kwargs["model_env_variables"] = copy.deepcopy(params["model_env_variables"])
+
+    if timeout := params.get("timeout"):
+        isvc_kwargs["timeout"] = timeout
+
+    if (min_replicas := params.get("min_replicas")) is not None:
+        isvc_kwargs["min_replicas"] = min_replicas
+
+    with create_isvc(**isvc_kwargs) as isvc:
+        yield isvc
 
 
 @pytest.fixture(scope="class")

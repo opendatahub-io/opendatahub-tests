@@ -35,7 +35,8 @@ OC_BINARY_PATH=/usr/local/bin/oc uv run pytest tests/model_serving/model_runtime
   --aws-secret-access-key=<aws-secret-access-key> \
   --models-s3-bucket-name=<bucket-name> \
   --models-s3-bucket-region=<region> \
-  --models-s3-bucket-endpoint=<endpoint-url>
+  --models-s3-bucket-endpoint=<endpoint-url> \
+  --ci-s3-bucket-endpoint=<endpoint-url>
 ```
 
 Run a tier:
@@ -49,15 +50,23 @@ Slow tests (e.g. `TC-E2E-003` 5 min stability wait) carry `@pytest.mark.slow`.
 ## Layout
 
 ```text
-tests/model_serving/model_runtime/mlserver/multi_model/
-├── conftest.py  # fixtures scoped to this suite (no shared conftest mutation)
-├── constant.py  # S3 prefixes, model names, payloads, timeouts
-├── utils.py     # V2 helpers + pod/image utilities
-├── test_e2e_multi_model_serving.py
-├── test_neg_multi_model_serving.py
-├── test_nfr_multi_model_serving.py
-├── test_upg_multi_model_serving.py
-└── README.md
+tests/model_serving/model_runtime/mlserver/
+├── conftest.py  # shared runtime, ISVC, PVC, staging, and service-account fixtures
+└── multi_model/
+    ├── conftest.py  # scenario-only fixtures (empty storage, invalid creds, exhaustion, fleets, upgrade snapshot)
+    ├── constant.py  # S3 prefixes, model names, payloads, timeouts
+    ├── utils.py     # V2 helpers + pod/image utilities
+    ├── test_e2e_multi_model_serving.py
+    ├── test_neg_multi_model_serving.py
+    ├── test_nfr_multi_model_serving.py
+    ├── test_upg_multi_model_serving.py
+    └── README.md
 ```
 
-Fleet tests (`multi_model_fleet`) share one `RWO` `PVC` across 5 `InferenceServices` — see docstring in `conftest.py` for the single-node / `RWX` caveat on multi-node clusters.
+The suite reuses the shared `mlserver_serving_runtime`, `mlserver_pvc_inference_service`,
+`mlserver_model_service_account`, `mlserver_model_pvc`, and
+`mlserver_pvc_downloaded_model_data` fixtures. The local `multi_model/conftest.py`
+only holds scenarios that cannot be expressed as fixture parameters.
+
+Fleet tests (`multi_model_fleet`) share one `RWO` `PVC` across 5 `InferenceServices`. See the
+docstring in `multi_model/conftest.py` for the single-node / `RWX` caveat on multi-node clusters.

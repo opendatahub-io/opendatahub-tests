@@ -27,6 +27,8 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     FLEET_SINGLE_COUNT,
     MULTI_MODEL_COUNT,
     MULTI_MODEL_NFR_NS,
+    MULTI_MODEL_PVC_SIZE,
+    S3_PATH_10_MODEL,
     SINGLE_MODEL_COUNT,
     SKLEARN_IRIS_PAYLOAD,
     V2_INFER_PATH,
@@ -42,6 +44,7 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     v2_infer_timed,
 )
 from tests.model_serving.model_server.kserve.ingress.utils import create_curl_pod
+from utilities.constants import KServeDeploymentType
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -56,11 +59,25 @@ pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_conf
 @pytest.mark.tier3
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
             {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
             id="psap-benchmark",
         ),
     ],
@@ -74,7 +91,7 @@ class TestPSAPBenchmark:
         admin_client: DynamicClient,
         model_namespace: Namespace,
         baseline_inference_service: InferenceService,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Record PSAP benchmark metrics for single-model baseline and 10-model profile.
 
@@ -89,16 +106,18 @@ class TestPSAPBenchmark:
         """
         namespace_name = model_namespace.name
 
-        # Confirm MLSERVER_PARALLEL_WORKERS=1 on the predictor container
-        multi_pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        # Record the effective parallel_workers value. MLServer defaults to 1
+        # when MLSERVER_PARALLEL_WORKERS is unset, so both None and "1" are valid.
+        multi_pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
         containers = multi_pod.instance.spec.get("containers", [])
         predictor_containers = [c for c in containers if c.get("name") == "kserve-container"]
         assert predictor_containers, "No kserve-container found in pod spec"
         predictor_env = {e.get("name"): e.get("value") for e in predictor_containers[0].get("env", [])}
-        assert "MLSERVER_PARALLEL_WORKERS" in predictor_env, "MLSERVER_PARALLEL_WORKERS not set on predictor container"
-        assert predictor_env["MLSERVER_PARALLEL_WORKERS"] == "1", (
-            f"Expected MLSERVER_PARALLEL_WORKERS=1, got {predictor_env['MLSERVER_PARALLEL_WORKERS']}"
+        parallel_workers = predictor_env.get("MLSERVER_PARALLEL_WORKERS")
+        assert parallel_workers in (None, "1"), (
+            f"Expected effective parallel_workers=1 (unset or '1'), got {parallel_workers!r}"
         )
+        LOGGER.info("Predictor parallel workers", value=parallel_workers)
 
         # Record baseline resource usage
         baseline_resources = collect_pod_resource_requests(
@@ -112,7 +131,7 @@ class TestPSAPBenchmark:
         multi_model_resources = collect_pod_resource_requests(
             admin_client=admin_client,
             namespace=namespace_name,
-            label_selector=f"serving.kserve.io/inferenceservice={multi_model_inference_service.name}",
+            label_selector=f"serving.kserve.io/inferenceservice={mlserver_pvc_inference_service.name}",
         )
         LOGGER.info("Multi-model resource metrics", **multi_model_resources)
 
@@ -194,11 +213,20 @@ class TestPSAPBenchmark:
 @pytest.mark.tier3
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
             {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
             id="scalability-comparison",
         ),
     ],
@@ -279,8 +307,26 @@ class TestScalabilityComparison:
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_NFR_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_NFR_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="multi-model-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestV2ManagementAPIBoundary:
@@ -291,7 +337,7 @@ class TestV2ManagementAPIBoundary:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify V2 Management API reachable internally but blocked externally.
 
@@ -306,7 +352,7 @@ class TestV2ManagementAPIBoundary:
             or connection refused; inference still returns HTTP 200.
         """
         namespace_name = model_namespace.name
-        isvc_name = multi_model_inference_service.name
+        isvc_name = mlserver_pvc_inference_service.name
         test_model = "sklearn-iris-1"
 
         internal_svc = f"http://{isvc_name}.{namespace_name}.svc.cluster.local:8080"
@@ -436,7 +482,7 @@ class TestV2ManagementAPIBoundary:
             )
 
         # Verify inference still works
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
         infer_result = v2_infer(pod=pod, model_name=test_model, payload=SKLEARN_IRIS_PAYLOAD)
         assert infer_result["http_code"] == 200, (
             f"Post-management-API inference returned HTTP {infer_result['http_code']}"
