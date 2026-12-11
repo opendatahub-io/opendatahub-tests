@@ -1,12 +1,15 @@
 import pytest
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 
 from tests.model_serving.model_server.upgrade.utils import (
-    ISVCBaseline,
-    get_isvc_baseline,
+    capture_isvc_baseline,
+    load_resource_baseline,
+    save_baseline_to_configmap,
     verify_inference_generation,
     verify_isvc_pods_not_restarted_against_baseline,
+    verify_upgrade_baseline_exists,
 )
 from tests.model_serving.model_server.utils import (
     verify_inference_response,
@@ -16,10 +19,16 @@ from utilities.constants import Protocols
 from utilities.inference_utils import Inference
 from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
 
-pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_config")]
+LOGGING_UPGRADE_NAMESPACE = "upgrade-inference-logging"
+
+pytestmark = [
+    pytest.mark.rawdeployment,
+    pytest.mark.usefixtures("valid_aws_config"),
+    pytest.mark.parametrize("model_server_upgrade_namespace", [LOGGING_UPGRADE_NAMESPACE], indirect=True),
+]
 
 
-@pytest.mark.usefixtures("capture_logging_upgrade_baseline")
+@pytest.mark.pre_upgrade
 class TestPreUpgradeInferenceLogging:
     """Validate a logging-enabled raw deployment ISVC before an operator upgrade.
 
@@ -32,7 +41,6 @@ class TestPreUpgradeInferenceLogging:
         4. Capture baseline values (generation, restart counts) to ConfigMap.
     """
 
-    @pytest.mark.pre_upgrade
     def test_pre_upgrade_logging_isvc_agent_sidecar(
         self,
         admin_client: DynamicClient,
@@ -41,7 +49,6 @@ class TestPreUpgradeInferenceLogging:
         """Verify the kserve-agent sidecar runs in the predictor pod before upgrade"""
         wait_for_isvc_agent_sidecar(client=admin_client, isvc=logging_inference_service_fixture)
 
-    @pytest.mark.pre_upgrade
     def test_pre_upgrade_logging_isvc_inference(
         self,
         logging_inference_service_fixture: InferenceService,
@@ -55,7 +62,17 @@ class TestPreUpgradeInferenceLogging:
             use_default_query=True,
         )
 
+    def test_save_logging_baseline(
+        self, admin_client: DynamicClient, logging_inference_service_fixture: InferenceService
+    ) -> None:
+        """Save the logging-enabled service baseline for post-upgrade comparison."""
+        isvc = logging_inference_service_fixture
+        baseline = capture_isvc_baseline(client=admin_client, isvc=isvc)
+        cm = save_baseline_to_configmap(client=admin_client, namespace=isvc.namespace, baselines={isvc.name: baseline})
+        assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
 
+
+@pytest.mark.post_upgrade
 class TestPostUpgradeInferenceLogging:
     """Validate a logging-enabled raw deployment ISVC survives an operator upgrade without a rollout.
 
@@ -73,7 +90,12 @@ class TestPostUpgradeInferenceLogging:
            successful response.
     """
 
-    @pytest.mark.post_upgrade
+    def test_baseline_exists_post_upgrade(
+        self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
+    ) -> None:
+        """Verify the inference-logging baseline ConfigMap survived the upgrade."""
+        verify_upgrade_baseline_exists(client=admin_client, namespace=model_server_upgrade_namespace.name)
+
     @pytest.mark.dependency(name="logging_isvc_exists")
     def test_post_upgrade_logging_isvc_exists(
         self,
@@ -82,35 +104,34 @@ class TestPostUpgradeInferenceLogging:
         """Test that the logging-enabled ISVC exists after upgrade"""
         assert logging_inference_service_fixture.exists
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_isvc_not_modified(
         self,
+        admin_client: DynamicClient,
         logging_inference_service_fixture: InferenceService,
-        upgrade_baseline_fixture: dict[str, dict[str, ISVCBaseline]],
     ) -> None:
         """Test that the logging-enabled ISVC is not modified in upgrade"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=logging_inference_service_fixture.name,
+        baseline = load_resource_baseline(
+            client=admin_client,
+            namespace=logging_inference_service_fixture.namespace,
+            resource_name=logging_inference_service_fixture.name,
         )
         verify_inference_generation(
             isvc=logging_inference_service_fixture,
             expected_generation=baseline["isvc_observed_generation"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_pods_not_restarted(
         self,
         admin_client: DynamicClient,
         logging_inference_service_fixture: InferenceService,
-        upgrade_baseline_fixture: dict[str, dict[str, ISVCBaseline]],
     ) -> None:
         """Verify pods of the logging-enabled ISVC have not restarted beyond pre-upgrade baseline"""
-        baseline = get_isvc_baseline(
-            baselines=upgrade_baseline_fixture,
-            isvc_name=logging_inference_service_fixture.name,
+        baseline = load_resource_baseline(
+            client=admin_client,
+            namespace=logging_inference_service_fixture.namespace,
+            resource_name=logging_inference_service_fixture.name,
         )
         verify_isvc_pods_not_restarted_against_baseline(
             client=admin_client,
@@ -118,7 +139,6 @@ class TestPostUpgradeInferenceLogging:
             baseline_restart_counts=baseline["pod_restart_counts"],
         )
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_agent_sidecar_present(
         self,
@@ -128,7 +148,6 @@ class TestPostUpgradeInferenceLogging:
         """Verify the kserve-agent sidecar is still present in the predictor pod after upgrade"""
         wait_for_isvc_agent_sidecar(client=admin_client, isvc=logging_inference_service_fixture)
 
-    @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["logging_isvc_exists"])
     def test_post_upgrade_logging_isvc_inference(
         self,
