@@ -8,6 +8,7 @@ from timeout_sampler import TimeoutSampler
 from tests.ai_gateway.models_as_a_service.maas_subscription.utils import (
     assert_model_info_schema,
     assert_models_response_for_subscription,
+    fetch_and_assert_models_for_subscription,
 )
 from tests.ai_gateway.models_as_a_service.utils import build_maas_headers
 
@@ -39,13 +40,11 @@ class TestListModels:
         maas_subscription_tinyllama_free,
     ) -> None:
         """Verify API key returns only models from its bound subscription."""
-        headers = build_maas_headers(token=api_key_bound_to_free_subscription)
-
-        response = request_session_http.get(url=models_url, headers=headers, timeout=30)
-
         expected_sub = maas_subscription_tinyllama_free.name
-        models = assert_models_response_for_subscription(
-            response=response,
+        models = fetch_and_assert_models_for_subscription(
+            session=request_session_http,
+            models_url=models_url,
+            token=api_key_bound_to_free_subscription,
             expected_subscription_name=expected_sub,
         )
 
@@ -75,6 +74,7 @@ class TestListModels:
         headers = build_maas_headers(token=api_key_for_deleted_subscription)
 
         last_status: int | None = None
+        matched_response: requests.Response | None = None
         for response in TimeoutSampler(
             wait_timeout=60,
             sleep=5,
@@ -85,22 +85,42 @@ class TestListModels:
         ):
             last_status = response.status_code
             LOGGER.info(f"[models] Polling deleted subscription -> {last_status}")
-            if last_status == 403:
+            if last_status != 403:
+                continue
+            content_type = response.headers.get("Content-Type", "") or ""
+            body_text = (response.text or "").strip()
+            if "application/json" in content_type and body_text:
+                error_body = response.json()
+                if error_body.get("error", {}).get("type") == "permission_error":
+                    matched_response = response
+                    break
+            else:
+                # Gateway ext-auth may deny with empty 403 before maas-api (see maas-api e2e).
+                matched_response = response
                 break
 
+        assert matched_response is not None, (
+            f"Expected 403 for deleted subscription within 60s, last status was {last_status}"
+        )
+        response = matched_response
+        last_status = response.status_code
         assert last_status == 403, (
             f"Expected 403 for deleted subscription, got {last_status}: {(response.text or '')[:200]}"
         )
 
-        assert "application/json" in response.headers.get("Content-Type", ""), (
-            f"Expected JSON response for 403, got Content-Type: {response.headers.get('Content-Type')}"
-        )
-        error_body = response.json()
-        assert "error" in error_body, "Response missing 'error' field"
-        assert error_body["error"].get("type") == "permission_error", (
-            f"Expected error type 'permission_error', got {error_body['error'].get('type')}"
-        )
-        LOGGER.info(f"[models] API key with deleted subscription -> {last_status} (permission_error)")
+        content_type = response.headers.get("Content-Type", "") or ""
+        body_text = (response.text or "").strip()
+        if "application/json" in content_type and body_text:
+            error_body = response.json()
+            assert "error" in error_body, "Response missing 'error' field"
+            assert error_body["error"].get("type") == "permission_error", (
+                f"Expected error type 'permission_error', got {error_body['error'].get('type')}"
+            )
+            LOGGER.info(f"[models] API key with deleted subscription -> {last_status} (permission_error)")
+        else:
+            LOGGER.info(
+                f"[models] API key with deleted subscription -> {last_status} (empty 403 from gateway ext-auth)"
+            )
 
     @pytest.mark.tier2
     @pytest.mark.parametrize("ocp_token_for_actor", [{"type": "free"}], indirect=True)
