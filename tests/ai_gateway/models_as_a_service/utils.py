@@ -2,7 +2,7 @@ import base64
 import json
 import os
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
 from typing import Any, NamedTuple
 from urllib.parse import quote, urlparse
@@ -19,6 +19,7 @@ from ocp_resources.gateway_gateway_networking_k8s_io import Gateway
 from ocp_resources.group import Group
 from ocp_resources.ingress_config_openshift_io import Ingress as IngressConfig
 from ocp_resources.resource import NamespacedResource, ResourceEditor
+from ocp_resources.service import Service
 from requests import Response
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -36,6 +37,7 @@ from utilities.resources.http_route import HTTPRoute
 from utilities.resources.llm_inference_service import LLMInferenceService
 from utilities.resources.maastenantconfig import MaasTenantConfig
 from utilities.resources.rate_limit_policy import RateLimitPolicy
+from utilities.resources.route import Route
 from utilities.resources.tenant import Tenant
 from utilities.resources.token_rate_limit_policy import TokenRateLimitPolicy
 
@@ -235,6 +237,172 @@ def host_from_ingress_domain(client) -> str:
     domain = ingress_config.instance.spec.get("domain")
     assert domain, "Ingress 'cluster' missing spec.domain (ingresses.config.openshift.io)"
     return f"maas.{domain}"
+
+
+class _MaaSSession(requests.Session):
+    """Resolve environment proxies per URL without enabling netrc authentication."""
+
+    def merge_environment_settings(
+        self,
+        url: str,
+        proxies: dict[str, str] | None,
+        stream: bool | None,
+        verify: bool | str | None,
+        cert: str | tuple[str, str] | None,
+    ) -> dict[str, Any]:
+        """Merge request settings with URL-specific environment proxies.
+
+        Args:
+            url: Request URL used to evaluate NO_PROXY.
+            proxies: Explicit request proxies, which take precedence.
+            stream: Whether to stream the response.
+            verify: Request-specific certificate verification setting.
+            cert: Client certificate configuration.
+
+        Returns:
+            Merged settings for the request adapter.
+        """
+        resolved_proxies = dict(proxies or {})
+        for scheme, proxy in requests.utils.get_environ_proxies(url, no_proxy=resolved_proxies.get("no_proxy")).items():
+            resolved_proxies.setdefault(scheme, proxy)
+        return super().merge_environment_settings(url, resolved_proxies, stream, verify, cert)
+
+
+@contextmanager
+def maas_http_session(*, verify: bool | str | None = None) -> Generator[requests.Session]:
+    """Create a MaaS HTTP session with explicit TLS verification and URL-aware proxies.
+
+    Args:
+        verify: Whether to verify certificates, or a CA bundle path. If omitted,
+            use REQUESTS_CA_BUNDLE when set, otherwise use the default trusted CAs.
+
+    Yields:
+        A configured session that is closed on exit.
+    """
+    with _MaaSSession() as session:
+        # Keep netrc credentials from replacing explicit Bearer authentication.
+        session.trust_env = False
+        session.verify = (os.environ.get("REQUESTS_CA_BUNDLE") or True) if verify is None else verify
+        yield session
+
+
+@contextmanager
+def maas_gateway_external_route(
+    admin_client: DynamicClient,
+    gateway: Gateway,
+    hostname: str,
+) -> Generator[None]:
+    """Expose the default Gateway at the hostname used by MaaS clients.
+
+    Reuse existing Routes. Otherwise, temporarily add an HTTP listener when
+    needed and create an edge Route, leaving installed HTTPS certificates alone.
+
+    Args:
+        admin_client: Client used to manage the Gateway and Route.
+        gateway: Default MaaS Gateway to expose.
+        hostname: External hostname expected by the MaaS API fixtures.
+
+    Yields:
+        Control while the external Route is available.
+    """
+    existing_routes = [route for route in Route.get(client=admin_client) if route.instance.spec.host == hostname]
+    if existing_routes:
+        gateway_services = {
+            service.name
+            for service in Service.get(
+                client=admin_client,
+                namespace=gateway.namespace,
+                label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+            )
+        }
+        for route in existing_routes:
+            instance = route.instance.to_dict()
+            spec = instance["spec"]
+            admitted = any(
+                condition.get("type") == "Admitted" and condition.get("status") == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            )
+            backends = [
+                backend
+                for backend in [spec["to"], *spec.get("alternateBackends", [])]
+                if backend.get("weight", 100) > 0
+            ]
+            assert (
+                admitted
+                and backends
+                and route.namespace == gateway.namespace
+                and spec.get("path", "") in ("", "/")
+                and all(
+                    backend.get("kind", "Service") == "Service" and backend.get("name") in gateway_services
+                    for backend in backends
+                )
+            ), f"Conflicting Route {route.namespace}/{route.name} for MaaS hostname {hostname}"
+        yield
+        return
+
+    listeners = gateway.instance.to_dict()["spec"]["listeners"]
+    with ExitStack() as stack:
+        if not any(
+            listener["protocol"] == "HTTP" and listener["port"] == 80 and listener.get("hostname") in (None, hostname)
+            for listener in listeners
+        ):
+            stack.enter_context(
+                cm=ResourceEditor(
+                    patches={
+                        gateway: {
+                            "spec": {
+                                "listeners": [
+                                    *listeners,
+                                    {
+                                        "name": "maas-test-http",
+                                        "port": 80,
+                                        "protocol": "HTTP",
+                                        "allowedRoutes": {"namespaces": {"from": "All"}},
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                )
+            )
+        services = []
+        for services in TimeoutSampler(
+            wait_timeout=120,
+            sleep=2,
+            func=lambda: [
+                service
+                for service in Service.get(
+                    client=admin_client,
+                    namespace=gateway.namespace,
+                    label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+                )
+                if any(port.port == 80 for port in service.instance.spec.ports)
+            ],
+        ):
+            if services:
+                break
+        assert len(services) == 1, "Expected one default Gateway Service exposing HTTP port 80"
+        route = stack.enter_context(
+            cm=Route(
+                client=admin_client,
+                namespace=gateway.namespace,
+                name="maas-api-test",
+                host=hostname,
+                to={"kind": "Service", "name": services[0].name, "weight": 100},
+                port={"targetPort": 80},
+                tls={"termination": "edge", "insecureEdgeTerminationPolicy": "Redirect"},
+                teardown=True,
+            )
+        )
+        for instance in TimeoutSampler(wait_timeout=120, sleep=2, func=lambda: route.instance):
+            if any(
+                condition.type == "Admitted" and condition.status == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            ):
+                break
+        yield
 
 
 def wait_for_authorino_auth_path(

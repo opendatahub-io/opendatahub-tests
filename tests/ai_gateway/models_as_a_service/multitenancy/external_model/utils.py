@@ -312,6 +312,8 @@ def wait_until(
         ):
             return result
     except TimeoutExpiredError as exc:
+        if isinstance(exc.last_exp, requests.exceptions.SSLError):
+            raise exc.last_exp from None
         raise TimeoutError(f"timed out after {timeout}s waiting for: {what}") from exc
 
 

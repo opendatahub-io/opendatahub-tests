@@ -93,6 +93,7 @@ from utilities.constants import (
     RuntimeTemplates,
     Timeout,
 )
+from utilities.image_constants import SharedImages
 from utilities.inference_utils import create_isvc
 from utilities.infra import (
     create_inference_token,
@@ -1944,7 +1945,7 @@ def admission_check_job(
                             "containers": [
                                 {
                                     "name": "test",
-                                    "image": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+                                    "image": SharedImages.UBI_MINIMAL,
                                     "command": ["echo", "admission-check-test"],
                                     "resources": {
                                         "requests": {"cpu": AC_JOB_CPU_REQUEST, "memory": AC_JOB_MEMORY_REQUEST},
