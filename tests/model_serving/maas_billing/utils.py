@@ -76,24 +76,124 @@ def cluster_has_legacy_tenant_crd(admin_client: DynamicClient) -> bool:
     return bool(legacy_tenant_crd.exists)
 
 
+def _wait_for_maas_tenant_config_exists(
+    admin_client: DynamicClient,
+    namespace: str,
+    timeout: int = MAAS_COMPONENT_HEALTH_TIMEOUT,
+) -> MaasTenantConfig:
+    """Poll until the MaasTenantConfig CR exists, returning the resource.
+
+    The MaasTenantConfig is created asynchronously after MaaS is enabled and
+    may take several minutes to appear in disconnected environments.
+
+    Args:
+        admin_client: Kubernetes dynamic client.
+        namespace: Namespace where the CR is expected.
+        timeout: Maximum seconds to wait for the CR to appear.
+
+    Returns:
+        The MaasTenantConfig resource once it exists.
+
+    Raises:
+        TimeoutExpiredError: If the CR does not appear within *timeout*.
+    """
+    LOGGER.info(
+        f"Waiting up to {timeout}s for MaasTenantConfig '{DEFAULT_MAAS_TENANT_NAME}' "
+        f"to exist in namespace '{namespace}'"
+    )
+    maas_tenant_config = MaasTenantConfig(
+        client=admin_client,
+        name=DEFAULT_MAAS_TENANT_NAME,
+        namespace=namespace,
+    )
+    try:
+        for sample in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: maas_tenant_config.exists,
+        ):
+            if sample:
+                LOGGER.info(f"MaasTenantConfig '{DEFAULT_MAAS_TENANT_NAME}' found in namespace '{namespace}'")
+                return maas_tenant_config
+    except TimeoutExpiredError:
+        LOGGER.error(
+            f"MaasTenantConfig '{DEFAULT_MAAS_TENANT_NAME}' did not appear in namespace "
+            f"'{namespace}' within {timeout}s. Check that MaaS is enabled in the "
+            f"DataScienceCluster and the maas-controller / AITenant is reconciling."
+        )
+        raise
+
+    # Unreachable, but keeps mypy happy.
+    raise TimeoutExpiredError(wait_timeout=timeout)
+
+
+def _wait_for_tenant_exists(
+    admin_client: DynamicClient,
+    namespace: str,
+    timeout: int = MAAS_COMPONENT_HEALTH_TIMEOUT,
+) -> Tenant:
+    """Poll until the legacy Tenant CR exists, returning the resource.
+
+    Args:
+        admin_client: Kubernetes dynamic client.
+        namespace: Namespace where the CR is expected.
+        timeout: Maximum seconds to wait for the CR to appear.
+
+    Returns:
+        The Tenant resource once it exists.
+
+    Raises:
+        TimeoutExpiredError: If the CR does not appear within *timeout*.
+    """
+    LOGGER.info(f"Waiting up to {timeout}s for Tenant '{DEFAULT_MAAS_TENANT_NAME}' to exist in namespace '{namespace}'")
+    tenant = Tenant(
+        client=admin_client,
+        name=DEFAULT_MAAS_TENANT_NAME,
+        namespace=namespace,
+    )
+    try:
+        for sample in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: tenant.exists,
+        ):
+            if sample:
+                LOGGER.info(f"Tenant '{DEFAULT_MAAS_TENANT_NAME}' found in namespace '{namespace}'")
+                return tenant
+    except TimeoutExpiredError:
+        LOGGER.error(
+            f"Tenant '{DEFAULT_MAAS_TENANT_NAME}' did not appear in namespace "
+            f"'{namespace}' within {timeout}s. Check that MaaS is enabled in the "
+            f"DataScienceCluster and the maas-controller is reconciling."
+        )
+        raise
+
+    # Unreachable, but keeps mypy happy.
+    raise TimeoutExpiredError(wait_timeout=timeout)
+
+
 def get_default_maas_tenant(
     admin_client: DynamicClient,
     namespace: str,
+    timeout: int = MAAS_COMPONENT_HEALTH_TIMEOUT,
 ) -> MaaSTenantResource:
-    """Return the default MaaS tenant CR using the kind supported by the cluster."""
+    """Return the default MaaS tenant CR using the kind supported by the cluster.
+
+    Polls until the CR exists (up to *timeout* seconds) because the
+    MaasTenantConfig is created asynchronously after MaaS is enabled and may
+    take several minutes to appear in disconnected environments.
+    """
     if cluster_has_maas_tenant_config_crd(admin_client):
-        return MaasTenantConfig(
-            client=admin_client,
-            name=DEFAULT_MAAS_TENANT_NAME,
+        return _wait_for_maas_tenant_config_exists(
+            admin_client=admin_client,
             namespace=namespace,
-            ensure_exists=True,
+            timeout=timeout,
         )
     if cluster_has_legacy_tenant_crd(admin_client):
-        return Tenant(
-            client=admin_client,
-            name=DEFAULT_MAAS_TENANT_NAME,
+        return _wait_for_tenant_exists(
+            admin_client=admin_client,
             namespace=namespace,
-            ensure_exists=True,
+            timeout=timeout,
         )
     raise RuntimeError(f"No MaaS tenant CRD found on cluster for namespace '{namespace}'")
 
@@ -943,11 +1043,10 @@ def wait_for_shared_maas_api_deployment_available(
     timeout: int = MAAS_COMPONENT_HEALTH_TIMEOUT,
 ) -> None:
     """Wait until default-tenant deployments are ready and the shared maas-api Deployment is Available."""
-    maas_tenant_config = MaasTenantConfig(
-        client=admin_client,
-        name=DEFAULT_MAAS_TENANT_NAME,
+    maas_tenant_config = _wait_for_maas_tenant_config_exists(
+        admin_client=admin_client,
         namespace=tenant_namespace,
-        ensure_exists=True,
+        timeout=timeout,
     )
     maas_tenant_config.wait_for_condition(
         condition="DeploymentsAvailable",
