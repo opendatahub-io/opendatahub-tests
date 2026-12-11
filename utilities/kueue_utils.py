@@ -27,7 +27,7 @@ LOGGER = structlog.get_logger(name=__name__)
 KUEUE_QUEUE_NAME_LABEL: str = "kueue.x-k8s.io/queue-name"
 KUEUE_MANAGED_LABEL: str = "kueue.x-k8s.io/managed"
 KUEUE_OPERATOR_NAMESPACE: str = "openshift-kueue-operator"
-KUEUE_CONTROLLER_LABEL_SELECTOR: str = "app.openshift.io/name=kueue"
+KUEUE_CONTROLLER_LABEL_SELECTOR: str = "app.openshift.io/name=kueue,control-plane=controller-manager"
 KUEUE_VISIBILITY_API_GROUP: str = "visibility.kueue.x-k8s.io"  # gitleaks:allow
 _KUEUE_WEBHOOK_NAMES: frozenset[str] = frozenset({
     "kueue-mutating-webhook-configuration",
