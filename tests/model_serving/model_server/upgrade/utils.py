@@ -31,7 +31,6 @@ from utilities.constants import (
     RuntimeTemplates,
     Timeout,
 )
-from utilities.data_science_cluster_utils import get_dsc_ready_condition, wait_for_dsc_reconciliation
 from utilities.exceptions import PodContainersRestartError, ResourceMismatchError
 from utilities.general import create_isvc_label_selector_str
 from utilities.infra import get_inference_serving_runtime, get_pods_by_isvc_label
@@ -44,7 +43,8 @@ from utilities.kueue_utils import (
     create_cluster_queue,
     create_local_queue,
     create_resource_flavor,
-    is_kueue_operator_installed,
+    get_kueue_controller_pod_uids,
+    wait_for_kueue_controller_rollout,
     wait_for_kueue_crds_available,
 )
 from utilities.resources.http_route import HTTPRoute
@@ -56,7 +56,6 @@ LOGGER = structlog.get_logger(name=__name__)
 UPGRADE_BASELINE_CM_NAME = "upgrade-test-baseline"
 UPGRADE_AUTH_TOKEN_SECRET_NAME = "upgrade-test-auth-token"  # pragma: allowlist secret
 UPGRADE_AUTH_TOKEN_EXPIRATION_SECONDS: int = 7 * 24 * 60 * 60
-UPGRADE_KUEUE_DSC_STATE_CM_NAME = "upgrade-kueue-dsc-state"
 
 
 def _kserve_kueue_upgrade_runtime_template_kwargs(
@@ -544,183 +543,118 @@ def capture_isvc_kueue_baseline(client: DynamicClient, isvc: InferenceService) -
     return kueue_baseline
 
 
-def _restore_kueue_dsc_state(
-    admin_client: DynamicClient,
-    dsc_resource: DataScienceCluster,
-    namespace: str,
-    kueue_dsc_state_cm_name: str = UPGRADE_KUEUE_DSC_STATE_CM_NAME,
-) -> None:
-    """Restore original Kueue managementState from saved ConfigMap."""
-    state_cm = ConfigMap(client=admin_client, name=kueue_dsc_state_cm_name, namespace=namespace)
-    if not state_cm.exists:
-        pytest.fail(
-            f"Kueue DSC state ConfigMap '{kueue_dsc_state_cm_name}' not found in namespace "
-            f"'{namespace}'. Ensure pre-upgrade tests saved the original state."
+UPGRADE_KUEUE_FRAMEWORKS = ["BatchJob"]
+
+
+def _get_kueue_cr(admin_client: DynamicClient) -> Kueue | None:
+    """Return the cluster Kueue CR, or None if it does not exist."""
+    return next(iter(Kueue.get(client=admin_client)), None)
+
+
+def _get_kueue_frameworks(kueue_cr: Kueue) -> list[str]:
+    """Return the integration frameworks enabled in the Kueue CR."""
+    config = kueue_cr.instance.spec.get("config") or {}
+    return list((config.get("integrations") or {}).get("frameworks") or [])
+
+
+def _wait_for_dsc_kueue_ready(dsc: DataScienceCluster) -> None:
+    """Wait until the DSC has processed its latest spec and reports KueueReady=True."""
+
+    def _kueue_ready() -> bool:
+        instance = dsc.instance
+        status = instance.status or {}
+        observed_generation = status.get("observedGeneration")
+        if observed_generation is not None and observed_generation < instance.metadata.generation:
+            return False
+        return any(
+            condition.get("type") == "KueueReady" and condition.get("status") == "True"
+            for condition in status.get("conditions") or []
         )
 
-    original_state = state_cm.instance.data.get("original_management_state")
-    if not original_state:
-        pytest.fail(
-            f"Kueue DSC state ConfigMap '{kueue_dsc_state_cm_name}' is missing required key "
-            f"'original_management_state'. Cannot restore safely without discarding recovery state."
-        )
-
-    original_frameworks = state_cm.instance.data.get("original_kueue_frameworks")
-    if original_frameworks is not None:
-        frameworks = [framework for framework in original_frameworks.split(",") if framework]
-        LOGGER.info(f"Restoring Kueue integrations frameworks to {frameworks}")
-        kueue_crs = list(Kueue.get(client=admin_client))
-        if kueue_crs:
-            kueue_crs[0].update(
-                resource_dict={
-                    "metadata": {"name": kueue_crs[0].name},
-                    "spec": {"config": {"integrations": {"frameworks": frameworks}}},
-                }
-            )
-
-    LOGGER.info(f"Restoring Kueue managementState to '{original_state}' in DSC")
-    dsc_resource.update(
-        resource_dict={
-            "metadata": {"name": dsc_resource.name},
-            "spec": {"components": {DscComponents.KUEUE: {"managementState": original_state}}},
-        }
-    )
-    state_cm.clean_up()
+    try:
+        for ready in TimeoutSampler(wait_timeout=Timeout.TIMEOUT_4MIN, sleep=5, func=_kueue_ready):
+            if ready:
+                return
+    except TimeoutExpiredError:
+        raise TimeoutExpiredError(
+            f"DSC '{dsc.name}' did not report KueueReady=True within {Timeout.TIMEOUT_4MIN}s"
+        ) from None
 
 
-BATCH_JOB_FRAMEWORK = "BatchJob"
+def get_kueue_upgrade_settings_problems(admin_client: DynamicClient, dsc: DataScienceCluster) -> list[str]:
+    """Return how the Kueue settings differ from what ``upgrade_kueue`` sets.
 
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        dsc: The DataScienceCluster to check.
 
-def _save_original_frameworks_to_cm(
-    admin_client: DynamicClient,
-    namespace: str,
-    frameworks: list[str],
-    kueue_dsc_state_cm_name: str = UPGRADE_KUEUE_DSC_STATE_CM_NAME,
-) -> None:
-    """Persist the original Kueue frameworks list to the upgrade state ConfigMap."""
-    state_cm = ConfigMap(client=admin_client, name=kueue_dsc_state_cm_name, namespace=namespace)
-    if state_cm.exists:
-        LOGGER.info(f"Saving original Kueue frameworks {frameworks} to state ConfigMap")
-        resource_dict = state_cm.instance.to_dict()
-        resource_dict.setdefault("data", {})
-        resource_dict["data"]["original_kueue_frameworks"] = ",".join(frameworks)
-        state_cm.update(resource_dict=resource_dict)
-
-
-def _get_kueue_frameworks(admin_client: DynamicClient) -> tuple[Kueue, list[str]]:
-    """Return the Kueue CR and its current integrations frameworks list."""
-    kueue_crs = list(Kueue.get(client=admin_client))
-    if not kueue_crs:
-        pytest.fail("No Kueue CR found — cannot configure BatchJob framework for upgrade test")
-
-    kueue_cr = kueue_crs[0]
-    spec = kueue_cr.instance.spec
-    config = getattr(spec, "config", None)
-    integrations = getattr(config, "integrations", None) if config else None
-    frameworks = list(getattr(integrations, "frameworks", None) or []) if integrations else []
-    return kueue_cr, frameworks
-
-
-def _ensure_batch_job_framework(
-    admin_client: DynamicClient,
-    namespace: str,
-    kueue_dsc_state_cm_name: str = UPGRADE_KUEUE_DSC_STATE_CM_NAME,
-) -> None:
-    """Ensure the Kueue CR includes BatchJob in its integrations frameworks list.
-
-    RHOAI's default Kueue CR does not include BatchJob, so Kueue will not create
-    Workloads for batch/v1 Jobs unless it is explicitly added. The original
-    frameworks list is persisted to the upgrade state ConfigMap so teardown
-    can restore it.
+    Returns:
+        One message per difference; empty when the settings match.
     """
-    kueue_cr, frameworks = _get_kueue_frameworks(admin_client=admin_client)
-    if BATCH_JOB_FRAMEWORK in frameworks:
-        LOGGER.info("BatchJob already in Kueue integrations frameworks")
+    problems = []
+    management_state = dsc.instance.spec.components[DscComponents.KUEUE].managementState
+    if management_state != DscComponents.ManagementState.UNMANAGED:
+        problems.append(f"DSC Kueue managementState is '{management_state}', expected 'Unmanaged'")
+
+    kueue_cr = _get_kueue_cr(admin_client=admin_client)
+    if kueue_cr is None:
+        problems.append("Kueue CR not found")
+    else:
+        frameworks = _get_kueue_frameworks(kueue_cr=kueue_cr)
+        missing_frameworks = [framework for framework in UPGRADE_KUEUE_FRAMEWORKS if framework not in frameworks]
+        if missing_frameworks:
+            problems.append(f"Kueue frameworks {missing_frameworks} are not enabled (enabled: {frameworks})")
+    return problems
+
+
+def enable_kueue_for_upgrade(admin_client: DynamicClient, dsc: DataScienceCluster) -> None:
+    """Set the DSC Kueue component to Unmanaged and enable the frameworks in ``UPGRADE_KUEUE_FRAMEWORKS``.
+
+    RHOAI's default Kueue CR does not include BatchJob, so Kueue would ignore the
+    batch Jobs used by the AdmissionCheck upgrade test. The changes are not undone;
+    see the Kueue section in the upgrade README.
+
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        dsc: The DataScienceCluster to update.
+
+    Raises:
+        AssertionError: If no Kueue CR exists after Kueue is set to Unmanaged.
+    """
+    management_state = dsc.instance.spec.components[DscComponents.KUEUE].managementState
+    if management_state != DscComponents.ManagementState.UNMANAGED:
+        LOGGER.info(f"Patching DSC Kueue from {management_state} to Unmanaged")
+        dsc.update(
+            resource_dict={
+                "metadata": {"name": dsc.name},
+                "spec": {
+                    "components": {DscComponents.KUEUE: {"managementState": DscComponents.ManagementState.UNMANAGED}}
+                },
+            }
+        )
+        _wait_for_dsc_kueue_ready(dsc=dsc)
+    wait_for_kueue_crds_available(client=admin_client)
+
+    kueue_cr = _get_kueue_cr(admin_client=admin_client)
+    if kueue_cr is None:
+        raise AssertionError("No Kueue CR found; cannot enable Kueue frameworks for the upgrade tests")
+
+    frameworks = _get_kueue_frameworks(kueue_cr=kueue_cr)
+    missing_frameworks = [framework for framework in UPGRADE_KUEUE_FRAMEWORKS if framework not in frameworks]
+    if not missing_frameworks:
+        LOGGER.info(f"Kueue frameworks {UPGRADE_KUEUE_FRAMEWORKS} already enabled")
         return
 
-    _save_original_frameworks_to_cm(
-        admin_client=admin_client,
-        namespace=namespace,
-        frameworks=frameworks,
-        kueue_dsc_state_cm_name=kueue_dsc_state_cm_name,
-    )
-
-    frameworks.append(BATCH_JOB_FRAMEWORK)
-    LOGGER.info(f"Adding BatchJob to Kueue integrations frameworks: {frameworks}")
+    baseline_pod_uids = get_kueue_controller_pod_uids(client=admin_client)
+    LOGGER.info(f"Adding {missing_frameworks} to Kueue integrations frameworks {frameworks}")
     kueue_cr.update(
         resource_dict={
             "metadata": {"name": kueue_cr.name},
-            "spec": {"config": {"integrations": {"frameworks": frameworks}}},
+            "spec": {"config": {"integrations": {"frameworks": [*frameworks, *missing_frameworks]}}},
         }
     )
-
-
-def _ensure_kueue_available_for_upgrade(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    dsc_resource: DataScienceCluster,
-    namespace: str,
-    teardown_resources: bool,
-) -> Generator[None, Any, Any]:
-    """Ensure Kueue is Unmanaged and ready; save/restore DSC state via ConfigMap in ``namespace``."""
-    kueue_dsc_state_cm_name = UPGRADE_KUEUE_DSC_STATE_CM_NAME
-
-    if pytestconfig.option.post_upgrade:
-        yield
-        _restore_kueue_dsc_state(
-            admin_client=admin_client,
-            dsc_resource=dsc_resource,
-            namespace=namespace,
-            kueue_dsc_state_cm_name=kueue_dsc_state_cm_name,
-        )
-    else:
-        if not is_kueue_operator_installed(admin_client):
-            pytest.skip("Kueue operator is not installed, skipping Kueue upgrade tests")
-
-        kueue_management_state = dsc_resource.instance.spec.components[DscComponents.KUEUE].managementState
-        state_cm = ConfigMap(
-            client=admin_client,
-            name=kueue_dsc_state_cm_name,
-            namespace=namespace,
-            data={"original_management_state": kueue_management_state},
-        )
-        if state_cm.exists:
-            pytest.fail(
-                f"Unexpected existing Kueue DSC state ConfigMap '{kueue_dsc_state_cm_name}' in namespace "
-                f"'{namespace}'. Clear stale upgrade state before pre-upgrade."
-            )
-        LOGGER.info(f"Saving original Kueue managementState '{kueue_management_state}' to ConfigMap")
-        state_cm.deploy()
-
-        if kueue_management_state != DscComponents.ManagementState.UNMANAGED:
-            LOGGER.info(f"Patching Kueue from {kueue_management_state} to Unmanaged")
-            ready_condition = get_dsc_ready_condition(dsc=dsc_resource)
-            pre_patch_time = ready_condition.get("lastTransitionTime") if ready_condition else None
-            dsc_resource.update(
-                resource_dict={
-                    "metadata": {"name": dsc_resource.name},
-                    "spec": {
-                        "components": {
-                            DscComponents.KUEUE: {"managementState": DscComponents.ManagementState.UNMANAGED}
-                        }
-                    },
-                }
-            )
-            wait_for_dsc_reconciliation(dsc=dsc_resource, baseline_time=pre_patch_time)
-        else:
-            LOGGER.info("Kueue already Unmanaged, no patch needed")
-
-        wait_for_kueue_crds_available(client=admin_client)
-        _ensure_batch_job_framework(admin_client=admin_client, namespace=namespace)
-        yield
-
-        if teardown_resources:
-            _restore_kueue_dsc_state(
-                admin_client=admin_client,
-                dsc_resource=dsc_resource,
-                namespace=namespace,
-                kueue_dsc_state_cm_name=kueue_dsc_state_cm_name,
-            )
+    wait_for_kueue_controller_rollout(client=admin_client, baseline_pod_uids=baseline_pod_uids)
+    wait_for_kueue_crds_available(client=admin_client)
 
 
 def _create_kueue_upgrade_resources(
