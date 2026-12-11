@@ -582,7 +582,15 @@ def _wait_for_dsc_kueue_ready(dsc: DataScienceCluster) -> None:
 
 
 def get_kueue_upgrade_settings_problems(admin_client: DynamicClient, dsc: DataScienceCluster) -> list[str]:
-    """Return how the Kueue settings differ from what ``upgrade_kueue`` sets; empty when they match."""
+    """Return how the Kueue settings differ from what ``upgrade_kueue`` sets.
+
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        dsc: The DataScienceCluster to check.
+
+    Returns:
+        One message per difference; empty when the settings match.
+    """
     problems = []
     management_state = dsc.instance.spec.components[DscComponents.KUEUE].managementState
     if management_state != DscComponents.ManagementState.UNMANAGED:
@@ -605,6 +613,10 @@ def enable_kueue_for_upgrade(admin_client: DynamicClient, dsc: DataScienceCluste
     RHOAI's default Kueue CR does not include BatchJob, so Kueue would ignore the
     batch Jobs used by the AdmissionCheck upgrade test. The changes are not undone;
     see the Kueue section in the upgrade README.
+
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        dsc: The DataScienceCluster to update.
 
     Raises:
         AssertionError: If no Kueue CR exists after Kueue is set to Unmanaged.

@@ -50,7 +50,7 @@ These tests run on every upgrade path defined in [`rhoai-releases.yaml`](https:/
 
 ## Kueue setup
 
-The Kueue scenarios (`test_upgrade_kserve_kueue_raw.py`, `test_upgrade_llmd_auth_kueue.py`, `test_upgrade_admission_check.py`) share one session fixture, `upgrade_kueue`. In pre-upgrade it sets the DSC Kueue component to `Unmanaged` and enables the frameworks in `UPGRADE_KUEUE_FRAMEWORKS` (currently `BatchJob`). Post-upgrade does not touch Kueue. If the upgrade changed these settings, `test_kueue_settings_preserved_post_upgrade` fails and the other Kueue tests skip with the reason.
+The Kueue scenarios (`test_upgrade_kserve_kueue_raw.py`, `test_upgrade_llmd_auth_kueue.py`, `test_upgrade_admission_check.py`) share one session fixture, `upgrade_kueue`. In pre-upgrade it sets the DSC Kueue component to `Unmanaged` and enables the frameworks in `UPGRADE_KUEUE_FRAMEWORKS` (currently `BatchJob`). Post-upgrade does not touch Kueue. If the upgrade changed these settings, `test_kueue_settings_preserved_post_upgrade` fails and the Kueue tests that use `upgrade_kueue` skip with the reason.
 
 **Decision: the Kueue changes are never undone**, not even with `--delete-pre-upgrade-resources`. The cluster stays `Unmanaged` with the required frameworks enabled. Other suites, including suites from other repos, run on the same cluster, and we can't know what they need. Restoring could also remove frameworks added by the upgrade or by other teams.
 

@@ -1334,6 +1334,9 @@ def upgrade_kueue(
     Post-upgrade: change nothing. Skip the Kueue tests if the upgrade changed the settings;
     ``test_kueue_settings_preserved_post_upgrade`` reports that as a failure.
     """
+    if not is_kueue_operator_installed(admin_client):
+        skip_test(reason="Kueue operator is not installed, skipping Kueue upgrade tests")
+
     if pytestconfig.option.post_upgrade:
         if problems := get_kueue_upgrade_settings_problems(admin_client=admin_client, dsc=dsc_resource):
             skip_test(
@@ -1341,9 +1344,6 @@ def upgrade_kueue(
                 "See test_kueue_settings_preserved_post_upgrade."
             )
         return
-
-    if not is_kueue_operator_installed(admin_client):
-        skip_test(reason="Kueue operator is not installed, skipping Kueue upgrade tests")
 
     enable_kueue_for_upgrade(admin_client=admin_client, dsc=dsc_resource)
 
