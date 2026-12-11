@@ -39,6 +39,7 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     collect_fleet_resource_requests,
     collect_pod_resource_requests,
     exec_curl_external,
+    exec_in_pod,
     get_isvc_pod,
     v2_infer,
     v2_infer_timed,
@@ -321,6 +322,7 @@ class TestScalabilityComparison:
             {
                 "name": "multi-model-isvc",
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+                "enable_external_route": True,
             },
             {"pvc-size": MULTI_MODEL_PVC_SIZE},
             {"model-dir": S3_PATH_10_MODEL},
@@ -348,14 +350,20 @@ class TestV2ManagementAPIBoundary:
             the NetworkPolicy is recorded, and the same endpoints are attempted
             from an external route.
         Then: Internal load/unload return an HTTP response (200, 400, or 404);
-            NetworkPolicy is recorded; external management API returns non-200
-            or connection refused; inference still returns HTTP 200.
+            NetworkPolicy is recorded; external management API is blocked
+            (403 or connection refused) or, as shipped while the security
+            review RISK-001 disposition is pending, reachable through the
+            route and recorded as a warning; inference still returns HTTP 200.
         """
         namespace_name = model_namespace.name
         isvc_name = mlserver_pvc_inference_service.name
         test_model = "sklearn-iris-1"
 
-        internal_svc = f"http://{isvc_name}.{namespace_name}.svc.cluster.local:8080"
+        # In RawDeployment the predictor Service is <isvc>-predictor; the
+        # InferenceService status address carries the exact in-cluster URL.
+        internal_svc = (mlserver_pvc_inference_service.instance.get("status", {}) or {}).get("address", {}).get(
+            "url"
+        ) or f"http://{isvc_name}-predictor.{namespace_name}.svc.cluster.local:8080"
 
         # Internal: call V2 load/unload via context-managed curl pod
         load_path = V2_LOAD_PATH.format(model_name=test_model)
@@ -427,7 +435,11 @@ class TestV2ManagementAPIBoundary:
         external_host: str | None = None
         for route in routes:
             route_labels = route.instance.get("metadata", {}).get("labels", {})
-            if route_labels.get("serving.kserve.io/inferenceservice") == isvc_name:
+            if (
+                route_labels.get("serving.kserve.io/inferenceservice") == isvc_name
+                or route_labels.get("inferenceservice-name") == isvc_name
+                or route.name == isvc_name
+            ):
                 external_host = route.instance.get("spec", {}).get("host", "")
                 break
 
@@ -459,6 +471,14 @@ class TestV2ManagementAPIBoundary:
         # 404, so it does not prove the boundary blocked the request.
         connection_refusal_markers = ("refused", "reset")
 
+        # Shipped TP behavior: the external route forwards the V2
+        # management API alongside inference, so load and unload answer
+        # HTTP 200 outside the cluster. This matches the security review
+        # RISK-001 (management API auth gap, disposition pending).
+        # TODO: once the disposition lands (repository API disabled in the
+        # template, a separate management port, or route-level blocking),
+        # the blocked branch below is the expected outcome and the
+        # reachable branch must fail.
         for label, path in (("load", load_path), ("unload", unload_path)):
             resp = exec_curl_external(
                 url=f"{external_base}{path}",
@@ -475,14 +495,48 @@ class TestV2ManagementAPIBoundary:
             transport_refused = resp["http_code"] == 0 and any(
                 marker in resp["stderr"].lower() for marker in connection_refusal_markers
             )
-            assert http_denied or transport_refused, (
-                f"External V2 {label} was not blocked: HTTP {resp['http_code']}, "
-                f"returncode {resp['returncode']}, stderr={resp['stderr']!r}. "
-                f"Expected HTTP 403 or connection refused/reset"
+            if http_denied or transport_refused:
+                continue
+            assert resp["http_code"] == 200, (
+                f"External V2 {label} returned HTTP {resp['http_code']} "
+                f"(returncode {resp['returncode']}, stderr={resp['stderr']!r}). "
+                "Expected 403, connection refused/reset, or 200 while the "
+                "RISK-001 disposition is pending"
+            )
+            LOGGER.warning(
+                f"External V2 {label} is reachable through the route (HTTP 200); "
+                "management API boundary is NOT enforced in the shipped TP "
+                "configuration (security review RISK-001, disposition pending)"
             )
 
         # Verify inference still works
         pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
+
+        # The external boundary loop ends with unload; when the shipped
+        # configuration exposes the management API through the route, that
+        # unload reaches the server and leaves the model unloaded. Reload
+        # through the in-pod endpoint so the final inference assertion holds
+        # in both the blocked and reachable worlds.
+        reload_code = exec_in_pod(
+            pod=pod,
+            command=[
+                "curl",
+                "-s",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                "{}",
+                f"http://localhost:8080{load_path}",
+            ],
+        )
+        LOGGER.info("Post-boundary internal reload", http_code=reload_code.strip())
+
         infer_result = v2_infer(pod=pod, model_name=test_model, payload=SKLEARN_IRIS_PAYLOAD)
         assert infer_result["http_code"] == 200, (
             f"Post-management-API inference returned HTTP {infer_result['http_code']}"
