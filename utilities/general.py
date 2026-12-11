@@ -282,7 +282,7 @@ def validate_image_format(image: str) -> tuple[bool, str]:
     Returns:
         Tuple of (is_valid, error_message)
     """
-    if not image.startswith(Resource.ApiGroup.IMAGE_REGISTRY):
+    if not image.startswith(f"{Resource.ApiGroup.IMAGE_REGISTRY}/"):
         return False, f"Image {image} is not from {Resource.ApiGroup.IMAGE_REGISTRY}"
 
     if not re.search(SHA256_DIGEST_PATTERN, image):
