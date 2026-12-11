@@ -85,6 +85,10 @@ rfc3161-client = [
     { index = "ibm-power-wheels", marker = "platform_machine == 'ppc64le'" },
     { index = "pypi", marker = "platform_machine != 'ppc64le'" },
 ]
+scikit-network = [
+    { index = "ibm-power-wheels", marker = "platform_machine == 'ppc64le'" },
+    { index = "pypi", marker = "platform_machine != 'ppc64le'" },
+]
 scipy = [
     { index = "ibm-power-wheels", marker = "platform_machine == 'ppc64le'" },
     { index = "pypi", marker = "platform_machine != 'ppc64le'" },
@@ -176,6 +180,7 @@ dependencies = [
     "pynacl",
     "pyzmq",
     "rfc3161-client",
+    "scikit-network",
     "scipy",
     "tiktoken",
     "tornado",
