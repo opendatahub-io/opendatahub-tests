@@ -16,7 +16,7 @@ from ocp_resources.route import Route
 from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from ocp_resources.subscription import Subscription
-from ocp_utilities.operators import install_operator, uninstall_operator
+from ocp_utilities.operators import install_operator
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
 from tests.ai_safety.evalhub.constants import (
@@ -60,6 +60,7 @@ from utilities.kueue_utils import (
     wait_for_kueue_crds_available,
     wait_for_queue_active,
 )
+from utilities.operator_utils import uninstall_operator
 
 LOGGER = structlog.get_logger(name=__name__)
 

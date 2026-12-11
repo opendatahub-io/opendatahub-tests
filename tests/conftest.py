@@ -39,7 +39,7 @@ from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.subscription import Subscription
 from ocp_utilities.monitoring import Prometheus
-from ocp_utilities.operators import install_operator, uninstall_operator
+from ocp_utilities.operators import install_operator
 from pyhelper_utils.shell import run_command
 from pytest import Config, FixtureRequest
 from pytest_testconfig import config as py_config
@@ -74,7 +74,7 @@ from utilities.infra import (
 from utilities.logger import RedactedString
 from utilities.mariadb_utils import wait_for_mariadb_operator_deployments
 from utilities.openshell_utils import get_cluster_apps_domain, wait_for_openshell_gateway_pod
-from utilities.operator_utils import get_cluster_service_version, get_csv_related_images
+from utilities.operator_utils import get_cluster_service_version, get_csv_related_images, uninstall_operator
 from utilities.serving_runtime import get_runtime_image_from_template
 from utilities.user_utils import get_byoidc_issuer_url, get_oidc_tokens
 
