@@ -46,6 +46,7 @@ from utilities.constants import DscComponents, Labels, Protocols, Timeout
 from utilities.data_science_cluster_utils import get_dsc_ready_condition, wait_for_dsc_reconciliation
 from utilities.infra import create_inference_token, create_ns
 from utilities.kueue_utils import (
+    KUEUE_CR_NAME,
     KUEUE_OPERATOR_NAMESPACE,
     ClusterQueue,
     Kueue,
@@ -56,7 +57,10 @@ from utilities.kueue_utils import (
     create_resource_flavor,
     full_kueue_controller_cleanup,
     get_kueue_controller_pod_uids,
+    get_kueue_cr_frameworks,
+    wait_for_kueue_controller_pods,
     wait_for_kueue_controller_rollout,
+    wait_for_kueue_cr_frameworks,
     wait_for_kueue_crds_available,
     wait_for_queue_active,
 )
@@ -295,23 +299,48 @@ def kueue_cr(
     required_frameworks = {"BatchJob"}
     created_by_fixture = False
     with ExitStack() as stack:
-        existing = Kueue(client=admin_client, name="cluster")
+        existing = Kueue(client=admin_client, name=KUEUE_CR_NAME)
         if existing.exists:
-            LOGGER.info("Kueue CR 'cluster' already exists, checking frameworks")
-            current_frameworks = set(
-                (existing.instance.spec.get("config") or {}).get("integrations", {}).get("frameworks", [])
-            )
-            missing = required_frameworks - current_frameworks
+            LOGGER.info("Kueue CR already exists, checking frameworks")
+            missing = required_frameworks - get_kueue_cr_frameworks(kueue_cr=existing)
             if missing:
-                LOGGER.info(f"Adding missing Kueue frameworks: {missing}")
-                updated = list(current_frameworks | required_frameworks)
+                LOGGER.info(f"Enabling missing Kueue frameworks: {missing}")
                 baseline_pod_uids = get_kueue_controller_pod_uids(client=admin_client)
                 stack.enter_context(
                     cm=ResourceEditor(
-                        patches={existing: {"spec": {"config": {"integrations": {"frameworks": updated}}}}}
+                        patches={
+                            existing: {
+                                "spec": {
+                                    "config": {
+                                        "integrations": {
+                                            "frameworks": sorted(
+                                                get_kueue_cr_frameworks(kueue_cr=existing) | required_frameworks
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     )
                 )
-                wait_for_kueue_controller_rollout(client=admin_client, baseline_pod_uids=baseline_pod_uids)
+                wait_for_kueue_cr_frameworks(kueue_cr=existing, frameworks=required_frameworks)
+                try:
+                    if baseline_pod_uids:
+                        wait_for_kueue_controller_rollout(
+                            client=admin_client,
+                            baseline_pod_uids=baseline_pod_uids,
+                            timeout=Timeout.TIMEOUT_10MIN,
+                        )
+                    else:
+                        # Freshly installed operator: there is no pod set to replace, and the pods
+                        # that come up already run the patched configuration.
+                        LOGGER.info("No Kueue controller pods yet; waiting for them to come up")
+                        wait_for_kueue_controller_pods(client=admin_client)
+                except TimeoutExpiredError as exc:
+                    raise TimeoutExpiredError(
+                        f"{exc} Kueue CR frameworks: {sorted(get_kueue_cr_frameworks(kueue_cr=existing))}; "
+                        f"controller pods: {sorted(get_kueue_controller_pod_uids(client=admin_client))}"
+                    ) from None
             wait_for_kueue_crds_available(client=admin_client)
             yield existing
         else:
@@ -319,7 +348,7 @@ def kueue_cr(
             kueue = stack.enter_context(
                 cm=Kueue(
                     client=admin_client,
-                    name="cluster",
+                    name=KUEUE_CR_NAME,
                     config={"integrations": {"frameworks": ["BatchJob"]}},
                     management_state="Managed",
                 )
