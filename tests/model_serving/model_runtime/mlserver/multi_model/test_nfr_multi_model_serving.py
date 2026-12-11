@@ -43,6 +43,7 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     get_isvc_pod,
     v2_infer,
     v2_infer_timed,
+    v2_repository_index,
 )
 from tests.model_serving.model_server.kserve.ingress.utils import create_curl_pod
 from utilities.constants import KServeDeploymentType
@@ -136,11 +137,15 @@ class TestPSAPBenchmark:
         )
         LOGGER.info("Multi-model resource metrics", **multi_model_resources)
 
-        # Verify inference works on both
+        # Verify inference works on both; the V2 model name comes from the
+        # model-settings.json on disk, not from the InferenceService name
         baseline_pod = get_isvc_pod(admin_client=admin_client, isvc=baseline_inference_service)
+        baseline_index = v2_repository_index(pod=baseline_pod)
+        assert baseline_index, "Baseline repository index is empty"
+        baseline_model_name = baseline_index[0].get("name", baseline_inference_service.name)
         baseline_result = v2_infer(
             pod=baseline_pod,
-            model_name=baseline_inference_service.name,
+            model_name=baseline_model_name,
             payload=SKLEARN_IRIS_PAYLOAD,
         )
         assert baseline_result["http_code"] == 200, f"Baseline inference returned HTTP {baseline_result['http_code']}"
@@ -159,7 +164,7 @@ class TestPSAPBenchmark:
         for _ in range(benchmark_iterations):
             resp, latency = v2_infer_timed(
                 pod=baseline_pod,
-                model_name=baseline_inference_service.name,
+                model_name=baseline_model_name,
                 payload=SKLEARN_IRIS_PAYLOAD,
             )
             assert resp["http_code"] == 200, f"Benchmark baseline request failed: HTTP {resp['http_code']}"
