@@ -69,18 +69,19 @@ from tests.model_serving.model_server.upgrade.kserve_kueue_upgrade_config import
 from tests.model_serving.model_server.upgrade.utils import (
     UPGRADE_AUTH_TOKEN_SECRET_NAME,
     _create_kueue_upgrade_resources,
-    _ensure_kueue_available_for_upgrade,
     _kserve_kueue_upgrade_runtime_template_kwargs,
     capture_and_save_isvc_kueue_baseline,
     capture_isvc_baseline,
     capture_llmisvc_baseline,
+    enable_kueue_for_upgrade,
+    get_kueue_upgrade_settings_problems,
     kueue_resource_groups,
     load_auth_token_from_secret,
     load_baseline_from_configmap,
     save_auth_token_to_secret,
     save_baseline_to_configmap,
 )
-from tests.model_serving.model_server.utils import wait_for_isvc_agent_sidecar
+from tests.model_serving.model_server.utils import skip_test, wait_for_isvc_agent_sidecar
 from utilities.constants import (
     KServeDeploymentType,
     ModelAndFormat,
@@ -92,6 +93,7 @@ from utilities.constants import (
     RuntimeTemplates,
     Timeout,
 )
+from utilities.image_constants import SharedImages
 from utilities.inference_utils import create_isvc
 from utilities.infra import (
     create_inference_token,
@@ -111,6 +113,7 @@ from utilities.kueue_utils import (
     create_local_queue,
     create_resource_flavor,
     get_workload_for_job,
+    is_kueue_operator_installed,
 )
 from utilities.llmd_constants import KServeGateway, LLMDGateway
 from utilities.llmd_utils import create_llmd_gateway
@@ -1316,46 +1319,42 @@ def llmisvc_upgrade_auth_and_kueue(
 
 # Kueue for upgrade tests
 @pytest.fixture(scope="session")
-def ensure_kueue_for_upgrade(
+def upgrade_kueue(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
     dsc_resource: DataScienceCluster,
-    llmisvc_auth_and_kueue_namespace: Namespace,
-    teardown_resources: bool,
-) -> Generator[None, Any, Any]:
-    """Ensure Kueue is available for upgrade tests.
+) -> None:
+    """Set Kueue to Unmanaged and enable the frameworks the upgrade tests need.
 
-    Pre-upgrade:
-      1. Skip if kueue operator is not installed.
-      2. Save the original DSC kueue managementState to a ConfigMap.
-      3. Patch DSC kueue to Unmanaged if needed (direct update, no ResourceEditor restore).
-      4. Wait for CRDs and controller pods.
-      5. Teardown: if --delete-pre-upgrade-resources, restore original state.
-
-    Post-upgrade:
-      1. Tests run without mutating DSC — verify the real post-upgrade state.
-      2. Teardown: read the original state from ConfigMap and restore it.
+    Pre-upgrade: apply the settings. They are not undone; see the Kueue section in the upgrade README.
+    Post-upgrade: change nothing. Skip the Kueue tests if the upgrade changed the settings;
+    ``test_kueue_settings_preserved_post_upgrade`` reports that as a failure.
     """
-    yield from _ensure_kueue_available_for_upgrade(
-        pytestconfig=pytestconfig,
-        admin_client=admin_client,
-        dsc_resource=dsc_resource,
-        namespace=llmisvc_auth_and_kueue_namespace.name,
-        teardown_resources=teardown_resources,
-    )
+    if not is_kueue_operator_installed(admin_client):
+        skip_test(reason="Kueue operator is not installed, skipping Kueue upgrade tests")
+
+    if pytestconfig.option.post_upgrade:
+        if problems := get_kueue_upgrade_settings_problems(admin_client=admin_client, dsc=dsc_resource):
+            skip_test(
+                reason=f"Kueue settings changed by the upgrade: {'; '.join(problems)}. "
+                "See test_kueue_settings_preserved_post_upgrade."
+            )
+        return
+
+    enable_kueue_for_upgrade(admin_client=admin_client, dsc=dsc_resource)
 
 
 @pytest.fixture(scope="session")
 def llmisvc_upgrade_kueue_resources(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    ensure_kueue_for_upgrade,
+    upgrade_kueue: None,
     llmisvc_auth_and_kueue_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[LocalQueue, Any, Any]:
     """Create Kueue resources (ResourceFlavor, ClusterQueue, LocalQueue) for upgrade tests.
 
-    Pre-upgrade: creates resources (ensure_kueue_for_upgrade handles DSC setup).
+    Pre-upgrade: creates resources (upgrade_kueue handles DSC setup).
     Post-upgrade: looks up the LocalQueue without mutating DSC state.
     """
     namespace = llmisvc_auth_and_kueue_namespace.name
@@ -1619,40 +1618,17 @@ def kserve_kueue_upgrade_namespace(
 
 
 @pytest.fixture(scope="session")
-def ensure_kueue_for_kserve_upgrade(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    dsc_resource: DataScienceCluster,
-    kserve_kueue_upgrade_namespace: Namespace,
-    teardown_resources: bool,
-) -> Generator[None, Any, Any]:
-    """Ensure Kueue is available for KServe raw ISVC upgrade tests.
-
-    Same behavior as ``ensure_kueue_for_upgrade`` (skip if operator missing, patch to
-    Unmanaged, save/restore DSC state), but persists state in the KServe upgrade
-    namespace so this lane does not depend on the LLMD auth+Kueue namespace.
-    """
-    yield from _ensure_kueue_available_for_upgrade(
-        pytestconfig=pytestconfig,
-        admin_client=admin_client,
-        dsc_resource=dsc_resource,
-        namespace=kserve_kueue_upgrade_namespace.name,
-        teardown_resources=teardown_resources,
-    )
-
-
-@pytest.fixture(scope="session")
 def kserve_upgrade_kueue_resources(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    ensure_kueue_for_kserve_upgrade: None,
+    upgrade_kueue: None,
     kserve_kueue_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[LocalQueue, Any, Any]:
     """Kueue ResourceFlavor, ClusterQueue, and LocalQueue for KServe upgrade tests.
 
-    Pre-upgrade: ensure_kueue_for_kserve_upgrade handles DSC setup (same helper as
-    ensure_kueue_for_upgrade). Post-upgrade: looks up queues without mutating DSC.
+    Pre-upgrade: creates resources (upgrade_kueue handles DSC setup).
+    Post-upgrade: looks up queues without mutating DSC.
     """
     yield from _create_kueue_upgrade_resources(
         pytestconfig=pytestconfig,
@@ -1778,28 +1754,10 @@ def admission_check_namespace(
 
 
 @pytest.fixture(scope="session")
-def ensure_kueue_for_ac_upgrade(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    dsc_resource: DataScienceCluster,
-    admission_check_namespace: Namespace,
-    teardown_resources: bool,
-) -> Generator[None, Any, Any]:
-    """Ensure Kueue DSC state for AdmissionCheck upgrade tests."""
-    yield from _ensure_kueue_available_for_upgrade(
-        pytestconfig=pytestconfig,
-        admin_client=admin_client,
-        dsc_resource=dsc_resource,
-        namespace=admission_check_namespace.name,
-        teardown_resources=teardown_resources,
-    )
-
-
-@pytest.fixture(scope="session")
 def admission_check_kueue_resources(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    ensure_kueue_for_ac_upgrade: None,
+    upgrade_kueue: None,
     admission_check_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[dict, Any, Any]:
@@ -1938,7 +1896,7 @@ def admission_check_job(
                             "containers": [
                                 {
                                     "name": "test",
-                                    "image": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+                                    "image": SharedImages.BUSYBOX,
                                     "command": ["echo", "admission-check-test"],
                                     "resources": {
                                         "requests": {"cpu": AC_JOB_CPU_REQUEST, "memory": AC_JOB_MEMORY_REQUEST},
