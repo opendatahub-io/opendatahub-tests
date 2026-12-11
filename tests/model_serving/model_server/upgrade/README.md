@@ -48,6 +48,18 @@ These tests run on every upgrade path defined in [`rhoai-releases.yaml`](https:/
 | 3.4.z  | 3.5.z    | Yes (minor)         |
 | 2.25.z | 3.x      | Separate pipeline   |
 
+## Kueue setup
+
+The Kueue scenarios (`test_upgrade_kserve_kueue_raw.py`, `test_upgrade_llmd_auth_kueue.py`, `test_upgrade_admission_check.py`) share one session fixture, `upgrade_kueue`. In pre-upgrade it sets the DSC Kueue component to `Unmanaged` and enables the frameworks in `UPGRADE_KUEUE_FRAMEWORKS` (currently `BatchJob`). Post-upgrade does not touch Kueue. If the upgrade changed these settings, `test_kueue_settings_preserved_post_upgrade` fails and the Kueue tests that use `upgrade_kueue` skip with the reason.
+
+**Decision: the Kueue changes are never undone**, not even with `--delete-pre-upgrade-resources`. The cluster stays `Unmanaged` with the required frameworks enabled. Other suites, including suites from other repos, run on the same cluster, and we can't know what they need. Restoring could also remove frameworks added by the upgrade or by other teams.
+
+Rules. Follow them when changing these tests; do not work around them:
+
+- **MUST change Kueue only in `upgrade_kueue`.** Do not add another fixture or helper that changes the DSC Kueue state or the Kueue CR. If a scenario needs another framework, add it to `UPGRADE_KUEUE_FRAMEWORKS`.
+- **MUST NOT restore or remove Kueue settings.** Do not add code that saves and restores the DSC Kueue state or the Kueue frameworks.
+- **MUST NOT add special handling for repeated or interrupted pre-upgrade runs.** Pre/post runs work in pairs; those runs must fail visibly so real bugs are not hidden.
+
 ## Running locally
 
 See [docs/UPGRADE.md](../../../../docs/UPGRADE.md) for general upgrade test instructions.

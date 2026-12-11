@@ -14,9 +14,15 @@ from ocp_resources.service_account import ServiceAccount
 from pytest_testconfig import py_config
 
 from utilities.constants import TRUSTYAI_SERVICE_NAME
-from utilities.infra import create_inference_token, create_ns, get_data_science_cluster
+from utilities.infra import (
+    create_inference_token,
+    create_ns,
+    get_data_science_cluster,
+    restart_trustyai_operator,
+)
 
 EVALHUB_TENANT_LABEL_KEY = "evalhub.trustyai.opendatahub.io/tenant"
+
 
 # Mirrors the user RBAC template from resources/evalhub-user-rbac-template.yaml.
 # evaluations/collections/providers are virtual SAR resources — not real CRDs.
@@ -68,10 +74,12 @@ def patched_dsc_lmeval_allow_all(
             }
         }
     ):
-        num_replicas: int = trustyai_operator_deployment.instance.spec.replicas
-        trustyai_operator_deployment.scale_replicas(replica_count=0)
-        trustyai_operator_deployment.scale_replicas(replica_count=num_replicas)
-        trustyai_operator_deployment.wait_for_replicas()
+        # Restart via pod-template annotation so the operator reloads DSC
+        # flags. Do not scale to 0: platform MergeDeployments preserves live
+        # replicas when opendatahub.io/managed is unset, and a race with the
+        # TrustyAI reconciler can force-own replicas:0 leaving Managed TrustyAI
+        # permanently NotReady.
+        restart_trustyai_operator(trustyai_operator_deployment=trustyai_operator_deployment)
         yield dsc
 
 
