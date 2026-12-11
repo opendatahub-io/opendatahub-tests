@@ -269,16 +269,20 @@ class _MaaSSession(requests.Session):
 
 
 @contextmanager
-def verified_maas_session() -> Generator[requests.Session]:
-    """Yield an HTTP session that verifies the gateway certificate against the configured CA.
+def maas_http_session(*, verify: bool | str | None = None) -> Generator[requests.Session]:
+    """Create a MaaS HTTP session with explicit TLS verification and URL-aware proxies.
+
+    Args:
+        verify: Whether to verify certificates, or a CA bundle path. If omitted,
+            use REQUESTS_CA_BUNDLE when set, otherwise use the default trusted CAs.
 
     Yields:
-        A session using the configured CA bundle, or the default trusted CAs.
+        A configured session that is closed on exit.
     """
     with _MaaSSession() as session:
         # Keep netrc credentials from replacing explicit Bearer authentication.
         session.trust_env = False
-        session.verify = os.environ.get("REQUESTS_CA_BUNDLE") or True
+        session.verify = (os.environ.get("REQUESTS_CA_BUNDLE") or True) if verify is None else verify
         yield session
 
 

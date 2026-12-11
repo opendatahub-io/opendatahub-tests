@@ -1,5 +1,4 @@
 import base64
-import urllib.request
 from collections.abc import Generator
 from contextlib import ExitStack
 from copy import deepcopy
@@ -56,6 +55,7 @@ from tests.ai_gateway.models_as_a_service.utils import (
     maas_gateway_external_route,
     maas_gateway_listeners,
     maas_gateway_rate_limits_patched,
+    maas_http_session,
     mint_token,
     patch_llmisvc_with_maas_router,
     restore_maas_dsc_components_patch,
@@ -105,23 +105,10 @@ def aitenant_infra_namespace(admin_client: DynamicClient) -> str:
 
 @pytest.fixture(scope="session")
 def request_session_http() -> Generator[requests.Session]:
-    session = requests.Session()
-    session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
-    session.verify = False
-    # REQUESTS_CA_BUNDLE (set by router_ca_bundle_env so module-level inference
-    # calls can verify gateway Route certificates) overrides a session-level
-    # verify=False in requests, which would make every session call that does
-    # not pass verify= per-request verify against the router CA instead. The
-    # default gateway may serve a certificate that does not match that bundle
-    # (or its own hostname), so keep this session's verify=False authoritative.
-    session.trust_env = False
-    # trust_env=False also disables requests' environment proxy support, so a
-    # runner that reaches the gateway Route only through a proxy would lose
-    # connectivity; restore the environment proxies explicitly. REQUESTS_CA_BUNDLE
-    # is still not picked up, keeping this session's verify=False authoritative.
-    session.proxies.update(urllib.request.getproxies())
-    yield session
-    session.close()
+    """HTTP session for gateways that may not present a matching certificate."""
+    with maas_http_session(verify=False) as session:
+        session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
+        yield session
 
 
 @pytest.fixture(scope="class")

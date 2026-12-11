@@ -72,7 +72,7 @@ from tests.ai_gateway.models_as_a_service.utils import (
     create_api_key,
     get_default_maas_tenant,
     host_from_ingress_domain,
-    verified_maas_session,
+    maas_http_session,
 )
 from utilities.certificates_utils import router_ca_bundle_env
 from utilities.constants import MAAS_GATEWAY_NAME, MAAS_GATEWAY_NAMESPACE, ApiGroups
@@ -102,7 +102,7 @@ def upgrade_gateway_route_ca_bundle(admin_client: DynamicClient) -> Generator[st
 # Override the parent fixture so all upgrade callers verify gateway TLS.
 def request_session_http(upgrade_gateway_route_ca_bundle: str) -> Generator[requests.Session]:  # noqa: UFN001
     """Verified HTTP session for every upgrade API-key and inference request."""
-    with verified_maas_session() as session:
+    with maas_http_session() as session:
         session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
         yield session
 
@@ -614,7 +614,7 @@ def legacy_migration_api_key(
         namespace=MAAS_GATEWAY_NAMESPACE,
         timeout=300,
     )
-    with verified_maas_session() as session:
+    with maas_http_session() as session:
         response, body = create_api_key(
             base_url=maas_upgrade_base_url,
             ocp_user_token=current_client_token,

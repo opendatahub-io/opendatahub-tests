@@ -18,6 +18,7 @@ from ocp_resources.deployment import Deployment
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
 from ocp_resources.secret import Secret
+from timeout_sampler import TimeoutSampler
 
 from tests.ai_gateway.image_constants import AiGatewayImages
 from tests.ai_gateway.models_as_a_service.multitenancy.external_model.utils import (
@@ -37,9 +38,8 @@ from tests.ai_gateway.models_as_a_service.praxis.utils import (
     legacy_ipp_pre_processing_deployment_name,
 )
 from tests.ai_gateway.models_as_a_service.upgrade.utils import legacy_migration_upstream
-from tests.ai_gateway.models_as_a_service.utils import verified_maas_session
+from tests.ai_gateway.models_as_a_service.utils import maas_http_session
 from utilities.constants import MAAS_GATEWAY_NAMESPACE
-from utilities.general import wait_for_deployment_rollout
 from utilities.logger import RedactedString
 from utilities.resources.external_model import ExternalModel
 from utilities.resources.external_provider import ExternalProvider
@@ -93,7 +93,7 @@ def _observe_stream(served: dict[str, Any], progress: Event, stop: Event) -> int
     count = 0
     try:
         with (
-            verified_maas_session() as session,
+            maas_http_session() as session,
             session.post(
                 url=served["url"],
                 headers={"Authorization": f"Bearer {served['api_key']}"},
@@ -128,6 +128,39 @@ def _observe_stream(served: dict[str, Any], progress: Event, stop: Event) -> int
     except requests.RequestException:
         raise AssertionError("Active stream disconnected during rollout") from None
     raise AssertionError("Active stream closed before rollout observation finished")
+
+
+def _wait_for_processor_rollout(
+    deployment: Deployment,
+    previous_generation: int,
+) -> None:
+    """Wait for a new Deployment generation to replace all previous replicas.
+
+    Require a newer observed generation and matching total, updated, available,
+    and ready replica counts so old surge replicas cannot still receive traffic.
+
+    Args:
+        deployment: Deployment being rolled out.
+        previous_generation: Deployment generation observed before the rollout.
+    """
+    for instance in TimeoutSampler(
+        wait_timeout=240,
+        sleep=2,
+        func=lambda: deployment.instance,
+    ):
+        generation = int(instance.metadata.generation or 0)
+        desired_replicas = int(instance.spec.replicas or 0)
+        status = instance.status
+
+        if (
+            generation > previous_generation
+            and int(status.observedGeneration or 0) >= generation
+            and int(status.replicas or 0) == desired_replicas
+            and int(status.updatedReplicas or 0) == desired_replicas
+            and int(status.availableReplicas or 0) == desired_replicas
+            and int(status.readyReplicas or 0) == desired_replicas
+        ):
+            return
 
 
 @contextmanager
@@ -206,7 +239,7 @@ def _processor_rollout(
             editors.append((deployment, editor))
             editor.update(backup_resources=True)
         for deployment, generation in generations.items():
-            wait_for_deployment_rollout(deployment=deployment, previous_generation=generation)
+            _wait_for_processor_rollout(deployment=deployment, previous_generation=generation)
             if image is not None:
                 containers = deployment.instance.spec.template.spec.containers
                 assert any(
@@ -222,7 +255,7 @@ def _processor_rollout(
                 generation = deployment.instance.metadata.generation
                 if generation > generations[deployment]:
                     editor.restore()
-                    wait_for_deployment_rollout(deployment=deployment, previous_generation=generation)
+                    _wait_for_processor_rollout(deployment=deployment, previous_generation=generation)
             except Exception as error:  # noqa: BLE001 -- attempt all restorations and preserve the primary error
                 cleanup_errors.append(error)
         if cleanup_errors:
@@ -287,7 +320,7 @@ def rollout_models(
 ) -> Generator[list[dict[str, Any]], Any, Any]:
     """Tenant models backed by independently credentialed, streaming TLS upstreams."""
     models = []
-    with verified_maas_session() as session, ExitStack() as stack, ExitStack() as access_stack:
+    with maas_http_session() as session, ExitStack() as stack, ExitStack() as access_stack:
         tenant_count = getattr(request, "param", {}).get("tenant_count", 2)
         cases = list(tenant_external_model_tenants.values())[:tenant_count]
         for case in cases:
