@@ -69,6 +69,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     UPGRADE_AUTH_TOKEN_SECRET_NAME,
     _create_kueue_upgrade_resources,
     _kserve_kueue_upgrade_runtime_template_kwargs,
+    create_upgrade_namespace,
     enable_kueue_for_upgrade,
     get_kueue_upgrade_settings_problems,
     kueue_resource_groups,
@@ -135,12 +136,8 @@ def model_server_upgrade_namespace(
         ns.clean_up()
 
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name=namespace_name,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=namespace_name, teardown=teardown_resources
         ) as ns:
             yield ns
 
@@ -956,13 +953,8 @@ def llmisvc_auth_and_kueue_namespace(
         yield ns
         ns.clean_up()
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name="upgrade-llmd-auth-and-kueue",
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            add_kueue_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
         ) as ns:
             yield ns
 
@@ -1302,18 +1294,10 @@ def kserve_kueue_upgrade_namespace(
         if teardown_resources:
             ns.clean_up()
     else:
-        if ns.exists:
-            pytest.fail(f"Unexpected existing namespace '{ns.name}'. Clear stale upgrade resources before pre-upgrade.")
-        else:
-            with create_ns(
-                admin_client=admin_client,
-                name=KSERVE_KUEUE_UPGRADE_NAMESPACE,
-                model_mesh_enabled=False,
-                add_dashboard_label=True,
-                add_kueue_label=True,
-                teardown=teardown_resources,
-            ) as ns:
-                yield ns
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
+        ) as ns:
+            yield ns
 
 
 @pytest.fixture(scope="session")
@@ -1425,16 +1409,9 @@ def admission_check_namespace(
         yield ns
         if teardown_resources:
             ns.clean_up()
-    elif ns.exists:
-        pytest.fail(f"Unexpected existing namespace '{ns.name}'. Clear stale upgrade resources before pre-upgrade.")
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name=AC_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            add_kueue_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
         ) as ns:
             yield ns
 

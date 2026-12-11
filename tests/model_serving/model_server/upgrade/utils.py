@@ -1,6 +1,7 @@
 import json
 from base64 import b64decode
 from collections.abc import Generator
+from contextlib import contextmanager
 from functools import cache
 from typing import Any, TypedDict
 
@@ -12,6 +13,7 @@ from ocp_resources.data_science_cluster import DataScienceCluster
 from ocp_resources.deployment import Deployment
 from ocp_resources.gateway import Gateway
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 from ocp_resources.prometheus import Prometheus
 from ocp_resources.route import Route
 from ocp_resources.secret import Secret
@@ -35,7 +37,7 @@ from utilities.constants import (
 )
 from utilities.exceptions import PodContainersRestartError, ResourceMismatchError
 from utilities.general import create_isvc_label_selector_str
-from utilities.infra import get_inference_serving_runtime, get_pods_by_isvc_label
+from utilities.infra import create_ns, get_inference_serving_runtime, get_pods_by_isvc_label
 from utilities.kueue_utils import (
     ClusterQueue,
     Kueue,
@@ -58,6 +60,43 @@ LOGGER = structlog.get_logger(name=__name__)
 UPGRADE_BASELINE_CM_NAME = "upgrade-test-baseline"
 UPGRADE_AUTH_TOKEN_SECRET_NAME = "upgrade-test-auth-token"  # pragma: allowlist secret
 UPGRADE_AUTH_TOKEN_EXPIRATION_SECONDS: int = 7 * 24 * 60 * 60
+
+
+@contextmanager
+def create_upgrade_namespace(
+    admin_client: DynamicClient,
+    name: str,
+    teardown: bool,
+    add_kueue_label: bool = False,
+) -> Generator[Namespace, Any, Any]:
+    """Create a pre-upgrade namespace, or skip if it already exists.
+
+    An existing namespace means pre-upgrade already ran for this scenario and
+    its resources are waiting for the post-upgrade run.
+
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        name: Namespace name.
+        teardown: Delete the namespace when the context exits.
+        add_kueue_label: Label the namespace for Kueue management.
+
+    Yields:
+        The created namespace.
+    """
+    if Namespace(client=admin_client, name=name).exists:
+        skip_test(
+            reason=f"Namespace '{name}' already exists: pre-upgrade already ran for this scenario. "
+            "Run post-upgrade, or delete the namespace to start over."
+        )
+    with create_ns(
+        admin_client=admin_client,
+        name=name,
+        model_mesh_enabled=False,
+        add_dashboard_label=True,
+        add_kueue_label=add_kueue_label,
+        teardown=teardown,
+    ) as ns:
+        yield ns
 
 
 def _kserve_kueue_upgrade_runtime_template_kwargs(
