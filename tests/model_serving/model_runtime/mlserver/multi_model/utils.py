@@ -182,6 +182,11 @@ def wait_for_isvc_container(
                     break
             else:
                 consecutive_running = 0
+        else:
+            # No pod observed (not created yet, or between pod replacements).
+            # The counter must not carry a previous pod's running streak into
+            # its replacement, or the sustained window can be satisfied early.
+            consecutive_running = 0
         time.sleep(sleep)
     return pod, state
 
