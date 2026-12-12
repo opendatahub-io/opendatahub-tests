@@ -299,6 +299,9 @@ class TestHealthProbesDegraded:
             # TODO: revisit when the runtime tracks per-model startup load
             # failures instead of exiting; then the running branch below is
             # the expected outcome and the index assertions apply.
+            assert container_state["waiting_reason"] == "CrashLoopBackOff" or (
+                container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
+            ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
                 raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
             except (ExecOnPodError, ApiException) as exc:
@@ -307,8 +310,8 @@ class TestHealthProbesDegraded:
                 line for line in raw_logs.splitlines() if re.search(r"error|failed|invalid", line, re.IGNORECASE)
             ]
             LOGGER.info("One-failed-model crash-loop error logs", output="\n".join(error_lines[-20:])[:1000])
-            assert "failed-model" in raw_logs, (
-                f"Crash-looping container logs do not mention 'failed-model'; pod state: {container_state}"
+            assert any("failed-model" in line for line in error_lines), (
+                f"No error-level log line mentions 'failed-model'; pod state: {container_state}"
             )
             return
 
@@ -745,13 +748,21 @@ class TestMissingArtifacts:
             # TODO: revisit when the runtime tracks per-model startup load
             # failures instead of exiting; then the running branch below is
             # the expected outcome and the index assertions apply.
+            assert container_state["waiting_reason"] == "CrashLoopBackOff" or (
+                container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
+            ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
                 raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
             except (ExecOnPodError, ApiException) as exc:
                 pytest.fail(f"Could not read logs from crash-looping pod: {exc}")
-            LOGGER.info("Missing-artifact crash-loop logs", output=raw_logs[-1000:])
-            assert "missing-model" in raw_logs, (
-                f"Crash-looping container logs do not mention 'missing-model'; pod state: {container_state}"
+            error_lines = [
+                line
+                for line in raw_logs.splitlines()
+                if re.search(r"error|failed|invalid|not found", line, re.IGNORECASE)
+            ]
+            LOGGER.info("Missing-artifact crash-loop error logs", output="\n".join(error_lines[-20:])[:1000])
+            assert any("missing-model" in line for line in error_lines), (
+                f"No error-level log line mentions 'missing-model'; pod state: {container_state}"
             )
             return
 
