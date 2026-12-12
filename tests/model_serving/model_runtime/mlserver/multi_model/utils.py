@@ -7,6 +7,7 @@ used across E2E, negative, NFR, and upgrade test modules.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import time
 from typing import Any
@@ -23,6 +24,11 @@ LOGGER = structlog.get_logger(name=__name__)
 
 # Container name constant shared across multi-model tests
 KSERVE_CONTAINER: str = "kserve-container"
+
+# Sustained-running window used to distinguish a serving container from a
+# doomed startup that runs briefly before exiting. Expressed in seconds so
+# the sample count scales with the caller-supplied poll interval.
+SUSTAINED_RUNNING_SEC: int = 30
 
 # Static-profile environment defaults recorded per RHAI-49122
 STATIC_PROFILE_ENV_VARS: list[str] = [
@@ -125,8 +131,10 @@ def wait_for_isvc_container(
 
     Returns:
         Tuple of (pod, state). ``pod`` is None when no pod was seen.
-        ``state`` has keys running, ready, restart_count, waiting_reason
-        and terminated_reason.
+        ``state`` has keys running, ready, restart_count, waiting_reason,
+        terminated_reason and container_observed; ``container_observed`` is
+        False when the named container never appeared in the pod status,
+        which distinguishes an infrastructure wait from a settled state.
     """
     state: dict[str, Any] = {
         "running": False,
@@ -134,9 +142,15 @@ def wait_for_isvc_container(
         "restart_count": 0,
         "waiting_reason": None,
         "terminated_reason": None,
+        "container_observed": False,
     }
     pod: Pod | None = None
     consecutive_running = 0
+    # A doomed startup runs briefly before exiting, so require a sustained
+    # running window before treating the container as serving. The sample
+    # count is derived from the poll interval so the window holds for any
+    # caller-supplied cadence.
+    sustained_samples = max(2, math.ceil(SUSTAINED_RUNNING_SEC / sleep))
     deadline = time.monotonic() + wait_timeout
     while time.monotonic() < deadline:
         try:
@@ -150,6 +164,7 @@ def wait_for_isvc_container(
             statuses = {status.get("name"): status for status in pod.instance.status.get("containerStatuses", [])}
             container_status = statuses.get(container_name)
             if container_status:
+                state["container_observed"] = True
                 container_state = container_status.get("state", {}) or {}
                 waiting = container_state.get("waiting") or {}
                 terminated = container_state.get("terminated") or {}
@@ -160,12 +175,10 @@ def wait_for_isvc_container(
                     "restart_count": container_status.get("restartCount", 0),
                     "waiting_reason": waiting.get("reason"),
                     "terminated_reason": None if running else terminated.get("reason"),
+                    "container_observed": True,
                 }
                 consecutive_running = consecutive_running + 1 if running else 0
-                # A doomed startup runs briefly before exiting, so require a
-                # sustained running window before treating the container as
-                # serving; six samples equal roughly 30 seconds at a 5s poll.
-                if consecutive_running >= 6 or state["waiting_reason"] == "CrashLoopBackOff":
+                if consecutive_running >= sustained_samples or state["waiting_reason"] == "CrashLoopBackOff":
                     break
             else:
                 consecutive_running = 0
