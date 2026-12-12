@@ -130,7 +130,11 @@ class TestErrorIsolation:
         )
         assert fail_result["body"], "Malformed request returned an empty body"
         error_message = str(fail_result["body"].get("error", ""))
-        assert "shape" in error_message, (
+        # The decode error echoes the malformed shape declared in
+        # MALFORMED_PAYLOAD, which ties the failure to this input; an
+        # unrelated 4xx or 5xx does not quote it. Update this together with
+        # MALFORMED_PAYLOAD.
+        assert "(1,99)" in error_message, (
             f"Malformed request error body does not identify the input decode failure: {fail_result['body']}"
         )
         LOGGER.info("Malformed request result", http_code=fail_result["http_code"], body=fail_result["body"])
