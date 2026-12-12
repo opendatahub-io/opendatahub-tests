@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.pod import Pod
 
@@ -111,7 +112,9 @@ def wait_for_isvc_container(
     Samples the pod state until the container is running or until it
     settles into CrashLoopBackOff. Never raises on timeout; the last
     observed state is returned so callers can characterize degraded
-    pods instead of crashing on the first failed exec.
+    pods instead of crashing on the first failed exec. Pods that do not
+    exist yet (TC-NEG-003 and TC-NEG-007 disable the fixture waits) are
+    treated as an empty observation so the wait budget is used.
 
     Args:
         admin_client: Kubernetes dynamic client.
@@ -122,8 +125,8 @@ def wait_for_isvc_container(
 
     Returns:
         Tuple of (pod, state). ``pod`` is None when no pod was seen.
-        ``state`` has keys running, restart_count, waiting_reason and
-        terminated_reason.
+        ``state`` has keys running, ready, restart_count, waiting_reason
+        and terminated_reason.
     """
     state: dict[str, Any] = {
         "running": False,
@@ -136,7 +139,12 @@ def wait_for_isvc_container(
     consecutive_running = 0
     deadline = time.monotonic() + wait_timeout
     while time.monotonic() < deadline:
-        pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc) or []
+        try:
+            pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc) or []
+        except ResourceNotFoundError:
+            # get_pods_by_isvc_label raises instead of returning an empty
+            # list while the predictor pod has not been created yet.
+            pods = []
         if pods:
             pod = pods[0]
             statuses = {status.get("name"): status for status in pod.instance.status.get("containerStatuses", [])}
