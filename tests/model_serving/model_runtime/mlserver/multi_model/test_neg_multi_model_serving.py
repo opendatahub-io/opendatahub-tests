@@ -435,7 +435,7 @@ class TestMalformedConfiguration:
 
         # Check logs for JSON parse error
         try:
-            raw_logs = pod.log(tail_lines=200)
+            raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
             log_lines = [
                 line for line in raw_logs.splitlines() if re.search(r"JSON|json|parse|malformed", line, re.IGNORECASE)
             ]
@@ -531,7 +531,7 @@ class TestMalformedConfiguration:
 
         # Check logs for rejection
         try:
-            raw_logs = pod.log(tail_lines=200)
+            raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
             log_lines = [
                 line
                 for line in raw_logs.splitlines()
