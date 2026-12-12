@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from collections.abc import Generator
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 import structlog
@@ -575,10 +575,73 @@ def upgrade_inference_service(
             wait_for_predictor_pods=True,
             teardown=teardown_resources,
         ) as isvc:
-            pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc)
-            if pods:
-                image_info = record_pod_image(pods[0])
-                LOGGER.info("Upgrade InferenceService image", **image_info)
-                env_info = record_static_profile_env(pods[0])
-                LOGGER.info("Upgrade InferenceService env defaults", **env_info)
+            deployment_snapshot = _capture_deployment_snapshot(
+                pods=get_pods_by_isvc_label(client=admin_client, isvc=isvc)
+            )
+            if deployment_snapshot is not None:
+                LOGGER.info(
+                    "Upgrade InferenceService deployment snapshot",
+                    **deployment_snapshot["image_info"],
+                )
+                LOGGER.info(
+                    "Upgrade InferenceService env defaults",
+                    env=deployment_snapshot["env_info"],
+                )
+                save_baseline_to_configmap(
+                    client=admin_client,
+                    namespace=model_namespace.name,
+                    baselines={"deployment_snapshot": deployment_snapshot},
+                )
             yield isvc
+
+
+class UpgradeDeploymentSnapshot(TypedDict):
+    """Deployment facts recorded before the upgrade, as a named contract.
+
+    ``image_info`` carries the container image reference and digest
+    (RHAI-49122 traceability), ``env_info`` the static-profile environment
+    defaults, and ``pod_name`` the predictor pod the fields were read from.
+    Persisted in the baseline ConfigMap so the post-upgrade run can consume
+    it without re-deriving anything.
+    """
+
+    image_info: dict[str, str]
+    env_info: dict[str, str | None]
+    pod_name: str
+
+
+def _capture_deployment_snapshot(pods: list) -> UpgradeDeploymentSnapshot | None:
+    """Capture the deployment snapshot from the first predictor pod."""
+    if not pods:
+        return None
+    pod = pods[0]
+    return {
+        "image_info": record_pod_image(pod),
+        "env_info": record_static_profile_env(pod),
+        "pod_name": pod.name,
+    }
+
+
+@pytest.fixture(scope="class")
+def upgrade_deployment_snapshot(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+) -> dict[str, Any] | None:
+    """Deployment snapshot for the upgrade InferenceService.
+
+    Pre-upgrade: the ``upgrade_inference_service`` fixture captures and
+    persists the snapshot to the baseline ConfigMap; this fixture returns
+    None until a pre-upgrade test consumes it.
+
+    Post-upgrade: loads the persisted snapshot from the baseline ConfigMap
+    so tests get the pre-upgrade image, env and pod as a named structure
+    without re-deriving them from the upgraded deployment.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        baselines = load_baseline_from_configmap(
+            client=admin_client,
+            namespace=model_namespace.name,
+        )
+        return baselines.get("deployment_snapshot")
+    return None
