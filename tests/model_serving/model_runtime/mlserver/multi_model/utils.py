@@ -7,22 +7,28 @@ used across E2E, negative, NFR, and upgrade test modules.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
+import time
 from typing import Any
 
 import structlog
 from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.pod import Pod
-from ocp_resources.serving_runtime import ServingRuntime
 
-from utilities.general import download_model_data
 from utilities.infra import get_pods_by_isvc_label
 
 LOGGER = structlog.get_logger(name=__name__)
 
 # Container name constant shared across multi-model tests
 KSERVE_CONTAINER: str = "kserve-container"
+
+# Sustained-running window used to distinguish a serving container from a
+# doomed startup that runs briefly before exiting. Expressed in seconds so
+# the sample count scales with the caller-supplied poll interval.
+SUSTAINED_RUNNING_SEC: int = 30
 
 # Static-profile environment defaults recorded per RHAI-49122
 STATIC_PROFILE_ENV_VARS: list[str] = [
@@ -33,45 +39,6 @@ STATIC_PROFILE_ENV_VARS: list[str] = [
     "MLSERVER_MODELS_DIR",
     "MLSERVER_PARALLEL_WORKERS",
 ]
-
-
-def append_env_to_serving_runtime(
-    runtime: ServingRuntime,
-    env_vars: list[dict[str, str]],
-) -> None:
-    """Append environment variables to the first container of a live ServingRuntime.
-
-    Reads the current env list, appends any vars not already present, then
-    sends a merge-patch with the full container array.  This avoids
-    overwriting template-provided env vars (which the ``containers`` kwarg
-    of ``ServingRuntimeFromTemplate`` would do).
-
-    Args:
-        runtime: An already-created ServingRuntime resource.
-        env_vars: List of ``{"name": ..., "value": ...}`` dicts to append.
-    """
-    containers = runtime.instance.to_dict().get("spec", {}).get("containers", [])
-    if not containers:
-        LOGGER.warning(
-            "ServingRuntime has no containers; env patch skipped",
-            runtime=runtime.name,
-            namespace=runtime.namespace,
-        )
-        return
-
-    existing_env = list(containers[0].get("env", []))
-    existing_names = {e.get("name") for e in existing_env}
-    for var in env_vars:
-        if var["name"] not in existing_names:
-            existing_env.append(var)
-
-    containers[0]["env"] = existing_env
-    runtime.update(
-        resource_dict={
-            "metadata": {"name": runtime.name, "namespace": runtime.namespace},
-            "spec": {"containers": containers},
-        }
-    )
 
 
 def record_pod_image(pod: Pod) -> dict[str, str]:
@@ -131,56 +98,97 @@ def record_static_profile_env(pod: Pod) -> dict[str, str | None]:
     return env_values
 
 
-def stage_s3_to_pvc(
-    admin_client: DynamicClient,
-    model_namespace: str,
-    pvc_name: str,
-    model_path: str,
-    credentials_secret_name: str,
-    bucket_name: str,
-    endpoint: str,
-    region: str,
-) -> str:
-    """Download an S3 prefix into a PVC subdirectory.
-
-    Thin wrapper around ``download_model_data`` so every staging fixture
-    uses the same call convention.
-
-    Args:
-        admin_client: Kubernetes dynamic client.
-        model_namespace: Namespace name.
-        pvc_name: Target PVC name.
-        model_path: S3 prefix **and** PVC subdirectory (they are the same
-            by convention — ``download_model_data`` uses ``model_path``
-            for both the source key-prefix and the ``subPath`` mount).
-        credentials_secret_name: Name of the Secret containing AWS creds.
-        bucket_name: S3 bucket name.
-        endpoint: S3 endpoint URL.
-        region: S3 region.
-
-    Returns:
-        ``model_path`` unchanged — callers build ``pvc://{pvc}/{path}``.
-    """
-    return download_model_data(
-        client=admin_client,
-        model_namespace=model_namespace,
-        credentials_secret_name=credentials_secret_name,
-        model_pvc_name=pvc_name,
-        bucket_name=bucket_name,
-        aws_endpoint_url=endpoint,
-        aws_default_region=region,
-        model_path=model_path,
-        use_sub_path=True,
-        restricted_scc_init=True,
-    )
-
-
 def get_isvc_pod(admin_client: DynamicClient, isvc: InferenceService) -> Pod:
     """Return the first pod for the given InferenceService."""
     pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc)
     if not pods:
         raise RuntimeError(f"No pods found for InferenceService {isvc.name}")
     return pods[0]
+
+
+def wait_for_isvc_container(
+    admin_client: DynamicClient,
+    isvc: InferenceService,
+    wait_timeout: int,
+    sleep: int,
+    container_name: str = KSERVE_CONTAINER,
+) -> tuple[Pod | None, dict[str, Any]]:
+    """Wait until a named container of the ISVC predictor pod settles.
+
+    Samples the pod state until the container is running or until it
+    settles into CrashLoopBackOff. Never raises on timeout; the last
+    observed state is returned so callers can characterize degraded
+    pods instead of crashing on the first failed exec. Pods that do not
+    exist yet (TC-NEG-003 and TC-NEG-007 disable the fixture waits) are
+    treated as an empty observation so the wait budget is used.
+
+    Args:
+        admin_client: Kubernetes dynamic client.
+        isvc: InferenceService whose predictor pod is sampled.
+        wait_timeout: Total wait budget in seconds.
+        sleep: Poll interval in seconds.
+        container_name: Container to observe.
+
+    Returns:
+        Tuple of (pod, state). ``pod`` is None when no pod was seen.
+        ``state`` has keys running, ready, restart_count, waiting_reason,
+        terminated_reason and container_observed; ``container_observed`` is
+        False when the named container never appeared in the pod status,
+        which distinguishes an infrastructure wait from a settled state.
+    """
+    state: dict[str, Any] = {
+        "running": False,
+        "ready": False,
+        "restart_count": 0,
+        "waiting_reason": None,
+        "terminated_reason": None,
+        "container_observed": False,
+    }
+    pod: Pod | None = None
+    consecutive_running = 0
+    # A doomed startup runs briefly before exiting, so require a sustained
+    # running window before treating the container as serving. The sample
+    # count is derived from the poll interval so the window holds for any
+    # caller-supplied cadence.
+    sustained_samples = max(2, math.ceil(SUSTAINED_RUNNING_SEC / sleep))
+    deadline = time.monotonic() + wait_timeout
+    while time.monotonic() < deadline:
+        try:
+            pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc) or []
+        except ResourceNotFoundError:
+            # get_pods_by_isvc_label raises instead of returning an empty
+            # list while the predictor pod has not been created yet.
+            pods = []
+        if pods:
+            pod = pods[0]
+            statuses = {status.get("name"): status for status in pod.instance.status.get("containerStatuses", [])}
+            container_status = statuses.get(container_name)
+            if container_status:
+                state["container_observed"] = True
+                container_state = container_status.get("state", {}) or {}
+                waiting = container_state.get("waiting") or {}
+                terminated = container_state.get("terminated") or {}
+                running = bool(container_state.get("running"))
+                state = {
+                    "running": running,
+                    "ready": bool(container_status.get("ready")),
+                    "restart_count": container_status.get("restartCount", 0),
+                    "waiting_reason": waiting.get("reason"),
+                    "terminated_reason": None if running else terminated.get("reason"),
+                    "container_observed": True,
+                }
+                consecutive_running = consecutive_running + 1 if running else 0
+                if consecutive_running >= sustained_samples or state["waiting_reason"] == "CrashLoopBackOff":
+                    break
+            else:
+                consecutive_running = 0
+        else:
+            # No pod observed (not created yet, or between pod replacements).
+            # The counter must not carry a previous pod's running streak into
+            # its replacement, or the sustained window can be satisfied early.
+            consecutive_running = 0
+        time.sleep(sleep)
+    return pod, state
 
 
 def exec_in_pod(pod: Pod, command: list[str]) -> str:

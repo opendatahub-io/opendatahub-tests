@@ -44,14 +44,16 @@ LOGGER = structlog.get_logger(name=__name__)
 
 pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_config")]
 
+_NS_PARAM = pytest.mark.parametrize(
+    argnames="model_namespace",
+    argvalues=[pytest.param({"name": MULTI_MODEL_UPG_NS})],
+    indirect=True,
+)
+
 
 @pytest.mark.tier3
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_UPG_NS})],
-    indirect=True,
-)
+@_NS_PARAM
 class TestServingRuntimeUpgrade:
     """Upgrade tests for MLServer ServingRuntime template persistence."""
 
@@ -62,8 +64,8 @@ class TestServingRuntimeUpgrade:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        multi_model_inference_service: InferenceService,
+        upgrade_serving_runtime: ServingRuntime,
+        upgrade_inference_service: InferenceService,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
         """Create resources and capture ServingRuntime baseline before upgrade.
@@ -75,7 +77,7 @@ class TestServingRuntimeUpgrade:
         Then: The ServingRuntime exists and the snapshot is saved for
             post-upgrade comparison.
         """
-        runtime = multi_model_serving_runtime
+        runtime = upgrade_serving_runtime
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist"
         LOGGER.info(
             "Pre-upgrade ServingRuntime snapshot captured",
@@ -90,7 +92,7 @@ class TestServingRuntimeUpgrade:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
+        upgrade_serving_runtime: ServingRuntime,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
         """Verify ServingRuntime template persists through RHOAI platform upgrade.
@@ -105,7 +107,7 @@ class TestServingRuntimeUpgrade:
             (excluding resourceVersion), the opendatahub.io/support-status
             annotation is preserved, and the ServingRuntime shows a usable status.
         """
-        runtime = multi_model_serving_runtime
+        runtime = upgrade_serving_runtime
 
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist after upgrade"
 
@@ -174,7 +176,7 @@ class TestServingRuntimeUpgrade:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        upgrade_inference_service: InferenceService,
     ) -> None:
         """Verify InferenceService readiness and model inference post-upgrade.
 
@@ -188,7 +190,7 @@ class TestServingRuntimeUpgrade:
             comparison but not asserted — the expected target image version
             is environment-specific and not available to the test framework.
         """
-        isvc = multi_model_inference_service
+        isvc = upgrade_inference_service
 
         # Check ISVC Ready condition
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])

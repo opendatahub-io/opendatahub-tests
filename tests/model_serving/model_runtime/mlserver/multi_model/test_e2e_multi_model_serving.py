@@ -30,7 +30,10 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     MODEL_NAMES,
     MODEL_STABILITY_WAIT_SEC,
     MULTI_MODEL_E2E_NS,
+    MULTI_MODEL_PVC_SIZE,
     POLL_INTERVAL_SEC,
+    S3_PATH_10_MODEL,
+    S3_PATH_MULTI_VERSION,
     SKLEARN_IRIS_PAYLOAD,
     STARTUP_MEASUREMENT_TIMEOUT_SEC,
 )
@@ -40,11 +43,14 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     get_isvc_pod,
     get_pod_env_var,
     get_pod_probe,
+    record_pod_image,
+    record_static_profile_env,
     v2_health,
     v2_infer,
     v2_repository_index,
 )
 from utilities.certificates_utils import get_ca_bundle
+from utilities.constants import KServeDeploymentType
 from utilities.inference_utils import get_exposed_isvc_url
 from utilities.infra import get_pods_by_isvc_label
 
@@ -61,8 +67,27 @@ pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_conf
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_E2E_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_E2E_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+                "enable_external_route": True,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="multi-model-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestMultiModelDeployment:
@@ -73,8 +98,8 @@ class TestMultiModelDeployment:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        multi_model_inference_service: InferenceService,
+        mlserver_serving_runtime: ServingRuntime,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify all 10 models load from static storage and respond to V2 inference.
 
@@ -85,11 +110,13 @@ class TestMultiModelDeployment:
             via V2 inference requests in-cluster, and one model is queried
             through the external route.
         Then: The pod reaches Ready, all 10 V2 inference requests return HTTP 200
-            with valid payloads containing model_name, model_version, id, and
-            non-empty outputs array; the external route returns HTTP 200 with
-            a valid V2 payload.
+            with valid payloads containing model_name, id, non-empty outputs
+            array, and model_version when the model declares a version; the
+            external route returns HTTP 200 with a valid V2 payload.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
+        LOGGER.info("multi_model_inference_service image", **record_pod_image(pod))
+        LOGGER.info("multi_model_inference_service env defaults", **record_static_profile_env(pod))
 
         # Verify all 10 models appear in the repository index
         repo_index = v2_repository_index(pod=pod)
@@ -111,10 +138,13 @@ class TestMultiModelDeployment:
             assert body["model_name"] == model_name, (
                 f"Response model_name {body['model_name']} does not match requested {model_name}"
             )
-            assert "model_version" in body, f"Response for {model_name} missing model_version"
+            # model_version is optional in the V2 response. The 10-model set does
+            # not declare versions; TC-E2E-005 covers versioned models.
+            if body.get("model_version") is not None:
+                assert body["model_version"], f"Response for {model_name} has empty model_version"
 
         # Send V2 inference through the external route (supported client path)
-        isvc = multi_model_inference_service
+        isvc = mlserver_pvc_inference_service
         external_url = get_exposed_isvc_url(isvc=isvc)
         route_model = MODEL_NAMES[0]
         infer_url = f"{external_url}/v2/models/{route_model}/infer"
@@ -140,7 +170,7 @@ class TestMultiModelDeployment:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify static storage path mount and serving-reader permissions.
 
@@ -153,7 +183,7 @@ class TestMultiModelDeployment:
             errors, MLServer logs show discovery of all 10 models, and inference
             returns HTTP 200.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         # Check volume mount for /mnt/models
         containers = pod.instance.spec.get("containers", [])
@@ -194,7 +224,7 @@ class TestMultiModelDeployment:
     def test_tc_e2e_003(
         self,
         admin_client: DynamicClient,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify model-set integrity across pod lifecycle without catalog operations.
 
@@ -206,7 +236,7 @@ class TestMultiModelDeployment:
         Then: The initial and final repository index are identical, all inference
             requests return HTTP 200.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         # Record initial repository state
         initial_index = v2_repository_index(pod=pod)
@@ -245,7 +275,7 @@ class TestMultiModelDeployment:
     def test_tc_e2e_004(
         self,
         admin_client: DynamicClient,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Characterize health probe behavior with all models loaded.
 
@@ -257,7 +287,7 @@ class TestMultiModelDeployment:
             HTTP 200, probe configuration and env vars are recorded,
             pod Ready condition is True.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         # Health endpoints
         live_code = v2_health(pod=pod, endpoint="/v2/health/live")
@@ -293,8 +323,26 @@ class TestMultiModelDeployment:
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_E2E_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_E2E_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-version-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_MULTI_VERSION},
+            id="multi-version-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestMultiModelVersioning:
@@ -305,8 +353,8 @@ class TestMultiModelVersioning:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        multi_version_inference_service: InferenceService,
+        mlserver_serving_runtime: ServingRuntime,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify MLServer name-and-version behavior with same model name, different versions.
 
@@ -319,7 +367,7 @@ class TestMultiModelVersioning:
             by version, no duplicate-name error, and each versioned inference
             returns HTTP 200 with matching model_version.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_version_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         # Query repository index for shared-model entries
         repo_index = v2_repository_index(pod=pod)
@@ -353,8 +401,26 @@ class TestMultiModelVersioning:
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_E2E_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_E2E_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="multi-model-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestMultiModelConcurrency:
@@ -364,7 +430,7 @@ class TestMultiModelConcurrency:
     def test_tc_e2e_006(
         self,
         admin_client: DynamicClient,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify concurrent inference requests to static resident model set.
 
@@ -379,7 +445,7 @@ class TestMultiModelConcurrency:
 
         from kubernetes.client import ApiClient
 
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         admin_config = admin_client.client.configuration
 
@@ -415,8 +481,28 @@ class TestMultiModelConcurrency:
 @pytest.mark.tier2
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_E2E_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_E2E_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "startup-measure-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+                "wait": False,
+                "wait_for_predictor_pods": False,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="startup-measurement-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestMultiModelStartup:
@@ -427,8 +513,8 @@ class TestMultiModelStartup:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        startup_measurement_inference_service: InferenceService,
+        mlserver_serving_runtime: ServingRuntime,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Measure startup time from InferenceService creation until all models available.
 
@@ -440,7 +526,7 @@ class TestMultiModelStartup:
             repository index before timeout, /v2/health/ready returns HTTP 200,
             and the measured startup time is recorded.
         """
-        isvc = startup_measurement_inference_service
+        isvc = mlserver_pvc_inference_service
         start_time = time.monotonic()
 
         # Wait for ISVC pod to be available
@@ -502,11 +588,23 @@ class TestMultiModelStartup:
 @pytest.mark.tier2
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_inference_service",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_E2E_NS},
             {"model-dir": "mlserver/model_repository/onnx-iris-1"},
+            {"gpu": True, "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "cuda-multi-model-isvc",
+                "model_format": "onnx",
+                "gpu_count": 1,
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
             id="cuda-onnx",
         ),
     ],
@@ -520,7 +618,7 @@ class TestMultiModelCUDA:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        cuda_inference_service: InferenceService,
+        mlserver_inference_service: InferenceService,
     ) -> None:
         """Verify ONNX model deploys with MLServer CUDA profile and serves inference.
 
@@ -533,7 +631,7 @@ class TestMultiModelCUDA:
             appears in the repository index, inference returns HTTP 200, and GPU
             memory utilization is recorded.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=cuda_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_inference_service)
 
         # Verify GPU resource allocation
         containers = pod.instance.spec.get("containers", [])
@@ -586,11 +684,22 @@ class TestMultiModelCUDA:
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_inference_service",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_E2E_NS},
             {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "single-model-isvc",
+                "model_format": "sklearn",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
             id="single-model-regression",
         ),
     ],
@@ -604,8 +713,8 @@ class TestSingleModelRegression:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        single_model_inference_service: InferenceService,
+        mlserver_serving_runtime: ServingRuntime,
+        mlserver_inference_service: InferenceService,
     ) -> None:
         """Verify single-model ISVC unaffected by multi-model template changes.
 
@@ -617,16 +726,16 @@ class TestSingleModelRegression:
         Then: The ISVC reaches Ready, V2 inference returns HTTP 200 matching
             the baseline, and probe configuration remains functional.
         """
-        pod = get_isvc_pod(admin_client=admin_client, isvc=single_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_inference_service)
 
         # Query repository index to find the actual model name from model-settings.json,
         # which may differ from the ISVC name.
         repo_index = v2_repository_index(pod=pod)
         assert len(repo_index) > 0, "Repository index is empty for single-model ISVC"
-        actual_model_name = repo_index[0].get("name", single_model_inference_service.name)
+        actual_model_name = repo_index[0].get("name", mlserver_inference_service.name)
         LOGGER.info(
             "Single-model repository index",
-            isvc_name=single_model_inference_service.name,
+            isvc_name=mlserver_inference_service.name,
             actual_model_name=actual_model_name,
         )
 
