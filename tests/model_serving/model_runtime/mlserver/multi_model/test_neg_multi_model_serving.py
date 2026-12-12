@@ -121,12 +121,18 @@ class TestErrorIsolation:
         pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
 
         # Send malformed request; the shipped runtime answers 500 on input
-        # decode errors, so any 4xx or 5xx with an error body is valid
+        # decode errors, so any 4xx or 5xx with an error body is valid. The
+        # body must identify the input decode failure itself, so an
+        # unrelated 4xx or 5xx cannot satisfy this check.
         fail_result = v2_infer(pod=pod, model_name="sklearn-iris-1", payload=MALFORMED_PAYLOAD)
         assert 400 <= fail_result["http_code"] < 600, (
             f"Malformed request should return 4xx or 5xx, got HTTP {fail_result['http_code']}"
         )
         assert fail_result["body"], "Malformed request returned an empty body"
+        error_message = str(fail_result["body"].get("error", ""))
+        assert "shape" in error_message, (
+            f"Malformed request error body does not identify the input decode failure: {fail_result['body']}"
+        )
         LOGGER.info("Malformed request result", http_code=fail_result["http_code"], body=fail_result["body"])
 
         # Verify 3 other models are unaffected
