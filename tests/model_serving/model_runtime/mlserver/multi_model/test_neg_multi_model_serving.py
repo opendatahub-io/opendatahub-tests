@@ -319,9 +319,10 @@ class TestHealthProbesDegraded:
                 line for line in raw_logs.splitlines() if re.search(r"error|failed|invalid", line, re.IGNORECASE)
             ]
             LOGGER.info("One-failed-model crash-loop error logs", output="\n".join(error_lines[-20:])[:1000])
-            assert any("failed-model" in line for line in error_lines), (
-                f"No error-level log line mentions 'failed-model'; pod state: {container_state}"
-            )
+            assert any(
+                "failed-model" in line and re.search(r"InvalidModelURI|ModelValidationError|WorkerError", line)
+                for line in error_lines
+            ), f"No defect-level log line links 'failed-model' to a model load error; pod state: {container_state}"
             pytest.xfail(
                 reason="Known product defect: a single bad model artifact at startup is fatal for the "
                 "whole multi-model pod (InvalidModelURI), so the one-failed-model isolation "
@@ -777,9 +778,10 @@ class TestMissingArtifacts:
                 if re.search(r"error|failed|invalid|not found", line, re.IGNORECASE)
             ]
             LOGGER.info("Missing-artifact crash-loop error logs", output="\n".join(error_lines[-20:])[:1000])
-            assert any("missing-model" in line for line in error_lines), (
-                f"No error-level log line mentions 'missing-model'; pod state: {container_state}"
-            )
+            assert any(
+                "missing-model" in line and re.search(r"InvalidModelURI|ModelValidationError|WorkerError", line)
+                for line in error_lines
+            ), f"No defect-level log line links 'missing-model' to a model load error; pod state: {container_state}"
             pytest.xfail(
                 reason="Known product defect: a missing model artifact at startup is fatal for the "
                 "whole multi-model pod (InvalidModelURI), so the missing-artifact isolation "
