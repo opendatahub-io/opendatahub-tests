@@ -279,11 +279,12 @@ class TestHealthProbesDegraded:
             non-existent artifact.
         When: The InferenceService is deployed and MLServer logs, health
             endpoints, env vars, and repository index are recorded.
-        Then: Either the container serves and the repository index shows
-            9 loaded models, or, as shipped on the TP image, the single
-            bad model is fatal at startup: the container exits with a
-            load error and the pod settles into CrashLoopBackOff, which
-            is recorded with the matching log evidence.
+        Then: The isolation contract holds: the container serves and the
+            repository index shows 9 loaded models. While the known product
+            defect stands (a single bad artifact is fatal for the whole pod
+            at startup, InvalidModelURI), the test verifies the defect
+            evidence and records an expected failure for it; any other
+            outcome fails.
         """
         isvc = mlserver_pvc_inference_service
 
@@ -300,11 +301,13 @@ class TestHealthProbesDegraded:
         LOGGER.info("One-failed-model container state", **container_state)
 
         if not container_state["running"]:
-            # Shipped TP behavior: a model load failure at startup is fatal
-            # for the whole pod, so the other 9 models are not served.
-            # TODO: revisit when the runtime tracks per-model startup load
-            # failures instead of exiting; then the running branch below is
-            # the expected outcome and the index assertions apply.
+            # Known product defect: a model load failure at startup is fatal
+            # for the whole pod, so the isolation contract cannot hold.
+            # Verify the defect evidence first; a crash for any other reason
+            # fails these assertions instead of being excused.
+            assert container_state["container_observed"], (
+                f"kserve-container was never observed on the pod within the wait budget: {container_state}"
+            )
             assert container_state["waiting_reason"] == "CrashLoopBackOff" or (
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
@@ -319,7 +322,11 @@ class TestHealthProbesDegraded:
             assert any("failed-model" in line for line in error_lines), (
                 f"No error-level log line mentions 'failed-model'; pod state: {container_state}"
             )
-            return
+            pytest.xfail(
+                reason="Known product defect: a single bad model artifact at startup is fatal for the "
+                "whole multi-model pod (InvalidModelURI), so the one-failed-model isolation "
+                "contract cannot hold on the shipped runtime"
+            )
 
         # Wait for model loading to settle — expect 9 valid models
         try:
@@ -728,11 +735,12 @@ class TestMissingArtifacts:
             alongside 2+ valid models.
         When: The InferenceService is deployed and logs, repository index,
             and inference to valid and missing models are checked.
-        Then: Either the container serves with valid models available and
-            missing-model unhealthy, or, as shipped on the TP image, the
-            missing artifact is fatal at startup: the container exits with
-            a load error and the pod settles into CrashLoopBackOff, which
-            is recorded with the matching log evidence.
+        Then: The isolation contract holds: the container serves, valid
+            models answer, and missing-model is not available. While the
+            known product defect stands (a missing artifact is fatal for
+            the whole pod at startup, InvalidModelURI), the test verifies
+            the defect evidence and records an expected failure for it;
+            any other outcome fails.
         """
         isvc = mlserver_pvc_inference_service
 
@@ -749,11 +757,13 @@ class TestMissingArtifacts:
         LOGGER.info("Missing-artifact container state", **container_state)
 
         if not container_state["running"]:
-            # Shipped TP behavior: a missing artifact is fatal for the whole
-            # pod at startup, so the valid models are not served.
-            # TODO: revisit when the runtime tracks per-model startup load
-            # failures instead of exiting; then the running branch below is
-            # the expected outcome and the index assertions apply.
+            # Known product defect: a missing artifact is fatal for the whole
+            # pod at startup, so the isolation contract cannot hold. Verify
+            # the defect evidence first; a crash for any other reason fails
+            # these assertions instead of being excused.
+            assert container_state["container_observed"], (
+                f"kserve-container was never observed on the pod within the wait budget: {container_state}"
+            )
             assert container_state["waiting_reason"] == "CrashLoopBackOff" or (
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
@@ -770,7 +780,11 @@ class TestMissingArtifacts:
             assert any("missing-model" in line for line in error_lines), (
                 f"No error-level log line mentions 'missing-model'; pod state: {container_state}"
             )
-            return
+            pytest.xfail(
+                reason="Known product defect: a missing model artifact at startup is fatal for the "
+                "whole multi-model pod (InvalidModelURI), so the missing-artifact isolation "
+                "contract cannot hold on the shipped runtime"
+            )
 
         # Wait for valid models to load before asserting
         try:
