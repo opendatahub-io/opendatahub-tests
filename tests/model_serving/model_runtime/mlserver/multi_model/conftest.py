@@ -6,6 +6,12 @@ MLServer fixtures. Everything else reuses ``mlserver_serving_runtime``,
 ``mlserver_inference_service``, ``mlserver_model_service_account``,
 ``mlserver_model_pvc``, and ``mlserver_pvc_downloaded_model_data``.
 
+The upgrade scenario keeps its own pre/post-upgrade aware chain, for the
+same reason ``mlserver/upgrade/conftest.py`` keeps its own: the shared
+fixtures recreate resources and always tear them down, which would remove
+the deployment under test at the pre-upgrade teardown and re-create it
+post-upgrade instead of inspecting the upgraded original.
+
 Source: RHAISTRAT-3033
 """
 
@@ -30,17 +36,28 @@ from timeout_sampler import TimeoutExpiredError
 
 from tests.model_serving.model_runtime.mlserver.constant import PREDICT_RESOURCES
 from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
+    MULTI_MODEL_PVC_SIZE,
     S3_PATH_10_MODEL,
     STORAGE_EXHAUSTION_PVC_SIZE,
+)
+from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
+    record_pod_image,
+    record_static_profile_env,
 )
 from tests.model_serving.model_server.upgrade.utils import (
     load_baseline_from_configmap,
     save_baseline_to_configmap,
 )
-from utilities.constants import KServeDeploymentType, ModelFormat
+from utilities.constants import (
+    KServeDeploymentType,
+    ModelFormat,
+    ModelInferenceRuntime,
+    RuntimeTemplates,
+)
 from utilities.general import download_model_data
 from utilities.inference_utils import create_isvc
-from utilities.infra import s3_endpoint_secret
+from utilities.infra import get_pods_by_isvc_label, s3_endpoint_secret
+from utilities.serving_runtime import ServingRuntimeFromTemplate
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -311,7 +328,7 @@ def _capture_serving_runtime_snapshot(runtime: ServingRuntime) -> dict[str, Any]
 def pre_upgrade_serving_runtime_snapshot(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    mlserver_serving_runtime: ServingRuntime,
+    upgrade_serving_runtime: ServingRuntime,
     model_namespace: Namespace,
 ) -> dict[str, Any]:
     """ServingRuntime spec snapshot for pre/post upgrade comparison.
@@ -331,10 +348,237 @@ def pre_upgrade_serving_runtime_snapshot(
         )
         return snapshot
 
-    snapshot = _capture_serving_runtime_snapshot(runtime=mlserver_serving_runtime)
+    snapshot = _capture_serving_runtime_snapshot(runtime=upgrade_serving_runtime)
     save_baseline_to_configmap(
         client=admin_client,
         namespace=model_namespace.name,
         baselines={"serving_runtime_snapshot": snapshot},
     )
     return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Upgrade fixtures (TC-UPG-001/002)
+#
+# Pre/post-upgrade aware, kept local for the same reason
+# mlserver/upgrade/conftest.py keeps its own chain: the shared fixtures
+# recreate resources and always tear them down. Pre-upgrade runs must keep
+# the deployment in place (teardown=teardown_resources is False), and
+# post-upgrade runs must retrieve the upgraded resources without
+# recreating them or re-downloading the models. The ServingRuntime in
+# particular must never be re-created post-upgrade, or the platform
+# upgrade being verified would be overwritten by the template.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="class")
+def upgrade_s3_secret(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    aws_access_key_id: str,
+    aws_secret_access_key: str,
+    models_s3_bucket_name: str,
+    models_s3_bucket_region: str,
+    models_s3_bucket_endpoint: str,
+    teardown_resources: bool,
+) -> Generator[Secret]:
+    """S3 access Secret for the upgrade chain.
+
+    Post-upgrade: retrieves the secret left in place by the pre-upgrade run.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        yield Secret(
+            client=admin_client,
+            namespace=model_namespace.name,
+            name="models-bucket-secret",
+        )
+    else:
+        with s3_endpoint_secret(
+            client=admin_client,
+            name="models-bucket-secret",
+            namespace=model_namespace.name,
+            aws_access_key=aws_access_key_id,
+            aws_secret_access_key=aws_secret_access_key,
+            aws_s3_bucket=models_s3_bucket_name,
+            aws_s3_endpoint=models_s3_bucket_endpoint,
+            aws_s3_region=models_s3_bucket_region,
+            teardown=teardown_resources,
+        ) as secret:
+            yield secret
+
+
+@pytest.fixture(scope="class")
+def upgrade_model_service_account(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    upgrade_s3_secret: Secret,
+    teardown_resources: bool,
+) -> Generator[ServiceAccount]:
+    """ServiceAccount for the upgrade InferenceService, linked to the S3 secret.
+
+    Post-upgrade: retrieves the existing ServiceAccount without recreating it.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        yield ServiceAccount(
+            client=admin_client,
+            namespace=upgrade_s3_secret.namespace,
+            name="multi-model-sa",
+        )
+    else:
+        with ServiceAccount(
+            client=admin_client,
+            namespace=upgrade_s3_secret.namespace,
+            name="multi-model-sa",
+            secrets=[{"name": upgrade_s3_secret.name}],
+            teardown=teardown_resources,
+        ) as sa:
+            yield sa
+
+
+@pytest.fixture(scope="class")
+def upgrade_serving_runtime(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    mlserver_runtime_image: str | None,
+    teardown_resources: bool,
+) -> Generator[ServingRuntime]:
+    """MLServer ServingRuntime from the CPU template for the upgrade tests.
+
+    Post-upgrade: retrieves the ServingRuntime left by the pre-upgrade run
+    without recreating it, so the upgraded spec is the one under test.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        runtime = ServingRuntime(
+            client=admin_client,
+            name=ModelInferenceRuntime.MLSERVER_RUNTIME,
+            namespace=model_namespace.name,
+        )
+        yield runtime
+        runtime.clean_up()
+    else:
+        with ServingRuntimeFromTemplate(
+            client=admin_client,
+            name=ModelInferenceRuntime.MLSERVER_RUNTIME,
+            namespace=model_namespace.name,
+            template_name=RuntimeTemplates.MLSERVER,
+            deployment_type=KServeDeploymentType.RAW_DEPLOYMENT,
+            runtime_image=mlserver_runtime_image,
+            teardown=teardown_resources,
+        ) as runtime:
+            yield runtime
+
+
+@pytest.fixture(scope="class")
+def upgrade_model_pvc(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    teardown_resources: bool,
+) -> Generator[PersistentVolumeClaim]:
+    """PVC for the 10-model repository in the upgrade scenario.
+
+    Post-upgrade: retrieves the existing PVC without recreating it.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        yield PersistentVolumeClaim(
+            client=admin_client,
+            name="multi-model-pvc",
+            namespace=model_namespace.name,
+        )
+    else:
+        with PersistentVolumeClaim(
+            client=admin_client,
+            name="multi-model-pvc",
+            namespace=model_namespace.name,
+            size=MULTI_MODEL_PVC_SIZE,
+            accessmodes="ReadWriteOnce",
+            teardown=teardown_resources,
+        ) as pvc:
+            yield pvc
+
+
+@pytest.fixture(scope="class")
+def upgrade_staged_model_data(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    upgrade_model_pvc: PersistentVolumeClaim,
+    upgrade_s3_secret: Secret,
+    models_s3_bucket_name: str,
+    models_s3_bucket_endpoint: str,
+    models_s3_bucket_region: str,
+) -> str:
+    """Stage the 10-model repository onto the upgrade PVC.
+
+    Post-upgrade: returns the model path without re-downloading.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        return S3_PATH_10_MODEL
+
+    return download_model_data(
+        client=admin_client,
+        model_namespace=model_namespace.name,
+        credentials_secret_name=upgrade_s3_secret.name,
+        model_pvc_name=upgrade_model_pvc.name,
+        bucket_name=models_s3_bucket_name,
+        aws_endpoint_url=models_s3_bucket_endpoint,
+        aws_default_region=models_s3_bucket_region,
+        model_path=S3_PATH_10_MODEL,
+        use_sub_path=True,
+        restricted_scc_init=True,
+    )
+
+
+@pytest.fixture(scope="class")
+def upgrade_inference_service(
+    pytestconfig: pytest.Config,
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    upgrade_serving_runtime: ServingRuntime,
+    upgrade_model_pvc: PersistentVolumeClaim,
+    upgrade_staged_model_data: str,
+    upgrade_model_service_account: ServiceAccount,
+    teardown_resources: bool,
+) -> Generator[InferenceService]:
+    """10-model InferenceService using PVC storage for the upgrade scenario.
+
+    After deployment, records the pod image reference (RHAI-49122) and the
+    static-profile environment defaults.
+
+    Post-upgrade: retrieves the existing InferenceService by name without
+    recreating it, so the upgraded deployment is the one under test.
+    """
+    if getattr(pytestconfig.option, "post_upgrade", False):
+        isvc = InferenceService(
+            client=admin_client,
+            name="multi-model-isvc",
+            namespace=model_namespace.name,
+        )
+        yield isvc
+        isvc.clean_up()
+    else:
+        storage_uri = f"pvc://{upgrade_model_pvc.name}/{upgrade_staged_model_data}"
+
+        with create_isvc(
+            client=admin_client,
+            name="multi-model-isvc",
+            namespace=model_namespace.name,
+            runtime=upgrade_serving_runtime.name,
+            storage_uri=storage_uri,
+            model_format=upgrade_serving_runtime.instance.spec.supportedModelFormats[0].name,
+            model_service_account=upgrade_model_service_account.name,
+            deployment_mode=KServeDeploymentType.RAW_DEPLOYMENT,
+            resources=copy.deepcopy(PREDICT_RESOURCES["resources"]),
+            external_route=True,
+            wait_for_predictor_pods=True,
+            teardown=teardown_resources,
+        ) as isvc:
+            pods = get_pods_by_isvc_label(client=admin_client, isvc=isvc)
+            if pods:
+                image_info = record_pod_image(pods[0])
+                LOGGER.info("Upgrade InferenceService image", **image_info)
+                env_info = record_static_profile_env(pods[0])
+                LOGGER.info("Upgrade InferenceService env defaults", **env_info)
+            yield isvc
