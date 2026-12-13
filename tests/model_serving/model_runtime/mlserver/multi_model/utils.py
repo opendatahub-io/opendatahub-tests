@@ -122,6 +122,12 @@ def wait_for_isvc_container(
     exist yet (TC-NEG-003 and TC-NEG-007 disable the fixture waits) are
     treated as an empty observation so the wait budget is used.
 
+    The sustained-running window and the returned state track the pod
+    identity and the container incarnation (restart count): a
+    replacement pod or a container restart starts its own window, and a
+    pod observed without the named container resets the state so it
+    never describes a different pod than the one returned.
+
     Args:
         admin_client: Kubernetes dynamic client.
         isvc: InferenceService whose predictor pod is sampled.
@@ -151,6 +157,8 @@ def wait_for_isvc_container(
     # count is derived from the poll interval so the window holds for any
     # caller-supplied cadence.
     sustained_samples = max(2, math.ceil(SUSTAINED_RUNNING_SEC / sleep))
+    last_pod_uid: str | None = None
+    last_restart_count: int | None = None
     deadline = time.monotonic() + wait_timeout
     while time.monotonic() < deadline:
         try:
@@ -161,26 +169,45 @@ def wait_for_isvc_container(
             pods = []
         if pods:
             pod = pods[0]
+            pod_uid = getattr(pod.instance.metadata, "uid", None)
+            pod_replaced = last_pod_uid is not None and pod_uid != last_pod_uid
+            last_pod_uid = pod_uid or last_pod_uid
             statuses = {status.get("name"): status for status in pod.instance.status.get("containerStatuses", [])}
             container_status = statuses.get(container_name)
             if container_status:
-                state["container_observed"] = True
                 container_state = container_status.get("state", {}) or {}
                 waiting = container_state.get("waiting") or {}
                 terminated = container_state.get("terminated") or {}
                 running = bool(container_state.get("running"))
+                restart_count = container_status.get("restartCount", 0)
                 state = {
                     "running": running,
                     "ready": bool(container_status.get("ready")),
-                    "restart_count": container_status.get("restartCount", 0),
+                    "restart_count": restart_count,
                     "waiting_reason": waiting.get("reason"),
                     "terminated_reason": None if running else terminated.get("reason"),
                     "container_observed": True,
                 }
+                # A replacement pod or a container restart starts its own
+                # window; the earlier streak did not come from this attempt.
+                if pod_replaced or (last_restart_count is not None and restart_count != last_restart_count):
+                    consecutive_running = 0
+                last_restart_count = restart_count
                 consecutive_running = consecutive_running + 1 if running else 0
                 if consecutive_running >= sustained_samples or state["waiting_reason"] == "CrashLoopBackOff":
                     break
             else:
+                # The named container is not on this pod (new pod mid
+                # creation, or a spec change): the previous state described
+                # a different pod and must not leak to callers.
+                state = {
+                    "running": False,
+                    "ready": False,
+                    "restart_count": 0,
+                    "waiting_reason": None,
+                    "terminated_reason": None,
+                    "container_observed": False,
+                }
                 consecutive_running = 0
         else:
             # No pod observed (not created yet, or between pod replacements).
