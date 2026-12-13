@@ -174,7 +174,10 @@ def mlserver_inference_service(
 
     gpu_count = params.get("gpu_count", 0)
     timeout = params.get("timeout")
-    min_replicas = params.get("min_replicas")
+    # get_deployment_config_dict and BASE_RAW_DEPLOYMENT_CONFIG emit the
+    # hyphenated key; honor it so the configured value is not dropped, with
+    # an explicit min_replicas value taking precedence, including zero.
+    min_replicas = params.get("min_replicas", params.get("min-replicas"))
 
     if params.get("resources"):
         resources = copy.deepcopy(params["resources"])
@@ -326,7 +329,8 @@ def mlserver_pvc_inference_service(
             - wait: Wait for the ISVC to become ready
             - wait_for_predictor_pods: Wait for predictor pods
             - timeout: Optional timeout in seconds
-            - min_replicas: Optional minimum replicas
+            - min_replicas / min-replicas: Optional minimum replicas (both
+              spellings accepted, min_replicas takes precedence)
         admin_client: Kubernetes admin client
         model_namespace: Namespace for the InferenceService
         mlserver_serving_runtime: MLServer runtime
@@ -372,7 +376,7 @@ def mlserver_pvc_inference_service(
     if timeout := params.get("timeout"):
         isvc_kwargs["timeout"] = timeout
 
-    if (min_replicas := params.get("min_replicas")) is not None:
+    if (min_replicas := params.get("min_replicas", params.get("min-replicas"))) is not None:
         isvc_kwargs["min_replicas"] = min_replicas
 
     with create_isvc(**isvc_kwargs) as isvc:
