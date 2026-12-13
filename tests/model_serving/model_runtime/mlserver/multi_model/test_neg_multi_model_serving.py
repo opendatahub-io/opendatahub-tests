@@ -316,7 +316,10 @@ class TestHealthProbesDegraded:
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
-                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
+                # Read the terminated attempt's logs: a restart after the
+                # CrashLoopBackOff observation would otherwise read the new
+                # running attempt, which has not emitted the load error yet.
+                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=True)
             except (ExecOnPodError, ApiException) as exc:
                 pytest.fail(f"Could not read logs from crash-looping pod: {exc}")
             error_lines = [
@@ -773,7 +776,10 @@ class TestMissingArtifacts:
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
-                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER)
+                # Read the terminated attempt's logs: a restart after the
+                # CrashLoopBackOff observation would otherwise read the new
+                # running attempt, which has not emitted the load error yet.
+                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=True)
             except (ExecOnPodError, ApiException) as exc:
                 pytest.fail(f"Could not read logs from crash-looping pod: {exc}")
             error_lines = [
