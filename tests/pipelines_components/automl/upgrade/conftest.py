@@ -238,6 +238,10 @@ def upgrade_train_data(
             client=admin_client,
             name=f"automl-upgrade-uploader-{uuid.uuid4().hex[:8]}",
             namespace=upgrade_namespace.name,
+            # Label grants minio:9000 access via the DSPO minio NetworkPolicy
+            # allowlist (data-science-pipelines-operator
+            # config/internal/minio/default/networkpolicy.yaml.tmpl)
+            label={"pipelines.kubeflow.org/v2_component": "true"},
             restart_policy="Never",
             volumes=[
                 {"name": "work", "emptyDir": {}},
