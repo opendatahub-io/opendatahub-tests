@@ -100,7 +100,9 @@ class TestGeminiPerRequestAuth:
         describes_auth_problem = any(
             marker in error_text for marker in ("api_key", "api key", "invalid", "argument", "auth")
         )
-        opaque_upstream_error = "error code:" in error_text
+        # Restrict the opaque form to the documented 400 rejection so a 429
+        # ("error code: 429") cannot silently satisfy the invalid-key check.
+        opaque_upstream_error = "error code: 400" in error_text
         assert describes_auth_problem or opaque_upstream_error, (
             f"Invalid-key error did not describe an authentication/argument problem "
             f"(nor was it a known opaque upstream error): {error_text!r}"

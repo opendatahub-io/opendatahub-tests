@@ -1,6 +1,7 @@
 import tempfile
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from typing import Self
 
 import httpx
@@ -117,19 +118,22 @@ class TestOgxPraxisTenantIsolation:
             ]
 
             # 1. User A uploads file
-            with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
+            with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=False) as tmp_file:
                 tmp_file.write("Sensitive tenant-alpha document content.")
-                tmp_file.flush()
+            tmp_path = Path(tmp_file.name)
+            try:
                 # ogx-client requires bytes, an IOBase instance, or a PathLike for
-                # file uploads - passing the path as a str raises RuntimeError.
-                # Rewind before handing the open handle to the client.
-                tmp_file.seek(offset=0)
+                # file uploads - tempfile's _TemporaryFileWrapper is none of those
+                # and TextIOWrapper.seek() takes no keyword arguments, so pass a
+                # Path and let the client open the file itself.
                 uploaded_file = client_tenant_a.files.create(
-                    file=tmp_file,
+                    file=tmp_path,
                     purpose="assistants",
                 )
                 file_id = uploaded_file.id
                 LOGGER.info(f"User A created file {file_id} in tenant-alpha")
+            finally:
+                tmp_path.unlink()
 
             try:
                 # 2. User A can retrieve own file
@@ -249,14 +253,17 @@ class TestOgxPraxisTenantIsolation:
                 vs_id_b = vs_b.id
 
                 # User A uploads file in Tenant Alpha
-                with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
+                with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=False) as tmp_file:
                     tmp_file.write("Attachment file content.")
-                    tmp_file.flush()
+                tmp_path = Path(tmp_file.name)
+                try:
                     # ogx-client requires bytes, an IOBase instance, or a PathLike
-                    # for file uploads - passing the path as a str raises RuntimeError.
-                    tmp_file.seek(offset=0)
-                    file_a = client_tenant_a.files.create(file=tmp_file, purpose="assistants")
-                    file_id_a = file_a.id
+                    # for file uploads; tempfile's _TemporaryFileWrapper is none of
+                    # those, so pass a Path and let the client open the file itself.
+                    file_a = client_tenant_a.files.create(file=tmp_path, purpose="assistants")
+                finally:
+                    tmp_path.unlink()
+                file_id_a = file_a.id
 
                 # Case 1: User B tries to attach User A's file to Tenant B's vector store (foreign file)
                 with pytest.raises((APIError, httpx.HTTPStatusError)) as exc_info1:

@@ -162,15 +162,18 @@ def create_ns(
         # run - which is the normal state after an aborted upgrade cycle (the
         # pre/post-upgrade stages reuse fixed names and skip teardown). Clean up the
         # stale project so every cycle starts from a fresh namespace instead of
-        # failing. Randomized names never hit this path.
-        existing_ns = Namespace(client=admin_client, name=name)
-        if existing_ns.exists:
-            LOGGER.warning(
-                f"Namespace/Project {name} already exists (stale state from a previous run), "
-                "deleting it before creating a fresh one"
-            )
-            existing_ns.clean_up()
-            existing_ns.wait_for_delete(timeout=delete_timeout)
+        # failing. Only fixed names can hit this: randomized names never collide
+        # deliberately, and callers that want to reuse a pre-existing namespace
+        # (e.g. maas_unprivileged_model_namespace) check `exists` before calling.
+        if not randomize_name:
+            existing_ns = Namespace(client=admin_client, name=name)
+            if existing_ns.exists:
+                LOGGER.warning(
+                    f"Namespace/Project {name} already exists (stale state from a previous run), "
+                    "deleting it before creating a fresh one"
+                )
+                if not existing_ns.clean_up(wait=True, timeout=delete_timeout):
+                    raise RuntimeError(f"Failed to delete stale namespace {name}")
         project = ProjectRequest(**namespace_kwargs).deploy()
         if _labels := namespace_kwargs.get("label", {}):
             # To patch the namespace, admin client is required
