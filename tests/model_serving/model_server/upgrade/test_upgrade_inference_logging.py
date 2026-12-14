@@ -1,4 +1,5 @@
 import pytest
+import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.namespace import Namespace
@@ -19,6 +20,7 @@ from utilities.constants import Protocols
 from utilities.inference_utils import Inference
 from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
 
+LOGGER = structlog.get_logger(name=__name__)
 LOGGING_UPGRADE_NAMESPACE = "upgrade-inference-logging"
 
 pytestmark = [
@@ -41,6 +43,14 @@ class TestPreUpgradeInferenceLogging:
         4. Capture baseline values (generation, restart counts) to ConfigMap.
     """
 
+    @pytest.mark.dependency(name="logging_isvc_pre_exists")
+    def test_pre_upgrade_logging_isvc_exists(self, logging_inference_service_fixture: InferenceService) -> None:
+        """Verify the logging-enabled InferenceService exists before upgrade."""
+        assert logging_inference_service_fixture.exists, (
+            f"InferenceService '{logging_inference_service_fixture.name}' not found"
+        )
+
+    @pytest.mark.dependency(depends=["logging_isvc_pre_exists"])
     def test_pre_upgrade_logging_isvc_agent_sidecar(
         self,
         admin_client: DynamicClient,
@@ -49,6 +59,7 @@ class TestPreUpgradeInferenceLogging:
         """Verify the kserve-agent sidecar runs in the predictor pod before upgrade"""
         wait_for_isvc_agent_sidecar(client=admin_client, isvc=logging_inference_service_fixture)
 
+    @pytest.mark.dependency(depends=["logging_isvc_pre_exists"])
     def test_pre_upgrade_logging_isvc_inference(
         self,
         logging_inference_service_fixture: InferenceService,
@@ -62,6 +73,7 @@ class TestPreUpgradeInferenceLogging:
             use_default_query=True,
         )
 
+    @pytest.mark.dependency(depends=["logging_isvc_pre_exists"])
     def test_save_logging_baseline(
         self, admin_client: DynamicClient, logging_inference_service_fixture: InferenceService
     ) -> None:
@@ -70,6 +82,7 @@ class TestPreUpgradeInferenceLogging:
         baseline = capture_isvc_baseline(client=admin_client, isvc=isvc)
         cm = save_baseline_to_configmap(client=admin_client, namespace=isvc.namespace, baselines={isvc.name: baseline})
         assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
+        LOGGER.info(event=f"[PRE-UPGRADE] Baseline saved for '{isvc.name}'", cm=cm.name)
 
 
 @pytest.mark.post_upgrade
