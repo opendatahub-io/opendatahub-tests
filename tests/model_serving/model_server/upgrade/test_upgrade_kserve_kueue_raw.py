@@ -217,6 +217,14 @@ class TestKserveKueueRawPostUpgrade:
         """Verify the raw KServe and Kueue baseline ConfigMap survived the upgrade."""
         verify_upgrade_baseline_exists(client=admin_client, namespace=kserve_kueue_upgrade_namespace.name)
 
+    @pytest.mark.dependency(name="kserve_kueue_isvc_post_exists")
+    def test_isvc_exists_post_upgrade(self, kserve_kueue_upgrade_inference_service: InferenceService) -> None:
+        """Verify the Kueue-integrated InferenceService still exists after upgrade."""
+        isvc = kserve_kueue_upgrade_inference_service
+        assert isvc.exists, f"InferenceService '{isvc.name}' not found after upgrade"
+        LOGGER.info(event=f"[POST-UPGRADE] PASS: ISVC '{isvc.name}' exists")
+
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_kueue_local_queue_exists_post_upgrade(
         self,
         kserve_upgrade_kueue_resources: LocalQueue,
@@ -227,6 +235,7 @@ class TestKserveKueueRawPostUpgrade:
         )
         LOGGER.info(event=f"[POST-UPGRADE] PASS: LocalQueue '{kserve_upgrade_kueue_resources.name}' survived upgrade")
 
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_kueue_integration_stats_unchanged_post_upgrade(
         self,
         admin_client: DynamicClient,
@@ -248,6 +257,7 @@ class TestKserveKueueRawPostUpgrade:
         assert current == expected, f"Kueue integration stats changed after upgrade: expected {expected}, got {current}"
         LOGGER.info(event=f"[POST-UPGRADE] PASS: Kueue integration stats unchanged {current}")
 
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_total_copies_unchanged_post_upgrade(
         self,
         admin_client: DynamicClient,
@@ -265,6 +275,7 @@ class TestKserveKueueRawPostUpgrade:
         assert total_copies == expected, f"totalCopies changed after upgrade: expected {expected}, got {total_copies}"
         LOGGER.info(event=f"[POST-UPGRADE] PASS: totalCopies unchanged ({total_copies})")
 
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_generation_unchanged_post_upgrade(
         self,
         admin_client: DynamicClient,
@@ -282,6 +293,7 @@ class TestKserveKueueRawPostUpgrade:
         )
         LOGGER.info(event="[POST-UPGRADE] PASS: ISVC generation unchanged")
 
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_pods_not_restarted_post_upgrade(
         self,
         admin_client: DynamicClient,
@@ -304,6 +316,7 @@ class TestKserveKueueRawPostUpgrade:
             allow_new_pods=True,
         )
 
+    @pytest.mark.dependency(depends=["kserve_kueue_isvc_post_exists"])
     def test_inference_post_upgrade(
         self,
         admin_client: DynamicClient,
