@@ -456,8 +456,16 @@ class TestPayloadProcessorRollout:
                     assert not stream.done(), "The original stream ended during restart"
                     stop.set()
             finally:
+                primary_error = sys.exception()
                 stop.set()
-                stream.result(timeout=45)
+                try:
+                    stream.result(timeout=45)
+                except Exception as stream_error:
+                    if primary_error is None:
+                        raise
+                    primary_error.add_note(
+                        f"Collecting the stream result also failed: {type(stream_error).__name__}: {stream_error}"
+                    )
 
     def test_tenant_access_survives_restart(
         self,
