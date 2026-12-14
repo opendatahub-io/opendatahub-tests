@@ -1589,8 +1589,8 @@ def admission_check_workload(
 ) -> Generator[Workload, Any, Any]:
     """The Kueue Workload auto-created for the AdmissionCheck test Job.
 
-    Pre-upgrade: polls until Kueue creates the Workload, saves name to ConfigMap.
-    Post-upgrade: loads workload name from ConfigMap, returns the Workload.
+    Pre-upgrade: polls until Kueue creates the Workload.
+    Post-upgrade: loads the workload name saved by ``test_save_admission_check_baseline``.
     """
     namespace = admission_check_namespace.name
 
@@ -1621,14 +1621,4 @@ def admission_check_workload(
             pytest.fail(f"Kueue did not create a Workload for Job '{admission_check_job.name}'")
 
         LOGGER.info(f"Kueue created Workload '{workload.name}' for Job '{admission_check_job.name}'")
-        baseline = json.dumps({"workload_name": workload.name})
-        cm = ConfigMap(
-            client=admin_client,
-            name=AC_BASELINE_CM,
-            namespace=namespace,
-            data={"baseline": baseline},
-        )
-        cm.deploy()
         yield workload
-        if teardown_resources:
-            cm.clean_up()

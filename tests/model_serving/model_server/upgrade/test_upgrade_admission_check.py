@@ -1,6 +1,9 @@
+import json
+
 import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
+from ocp_resources.config_map import ConfigMap
 from ocp_resources.job import Job
 from ocp_resources.namespace import Namespace
 from ocp_resources.pod import Pod
@@ -78,6 +81,24 @@ class TestAdmissionCheckPreUpgrade:
             "Workload should NOT be Admitted — AdmissionCheck is pending"
         )
         LOGGER.info("[PRE-UPGRADE] PASS: Workload is gated by AdmissionCheck", workload=admission_check_workload.name)
+
+    @pytest.mark.dependency(depends=["ac_pre_job_exists"])
+    def test_save_admission_check_baseline(
+        self,
+        admin_client: DynamicClient,
+        admission_check_namespace: Namespace,
+        admission_check_workload: Workload,
+    ) -> None:
+        """Save the Workload name so post-upgrade tests can find the same Workload."""
+        cm = ConfigMap(
+            client=admin_client,
+            name=AC_BASELINE_CM,
+            namespace=admission_check_namespace.name,
+            data={"baseline": json.dumps({"workload_name": admission_check_workload.name})},
+        )
+        cm.deploy()
+        assert cm.exists, f"Baseline ConfigMap '{cm.name}' not created in namespace '{cm.namespace}'"
+        LOGGER.info(f"[PRE-UPGRADE] Baseline saved for Workload '{admission_check_workload.name}'", cm=cm.name)
 
 
 @pytest.mark.post_upgrade
