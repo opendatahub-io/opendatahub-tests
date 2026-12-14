@@ -153,6 +153,8 @@ Upgrade tests use `@pytest.mark.pre_upgrade` and `@pytest.mark.post_upgrade` mar
 
 Baseline data goes in ConfigMaps. Bearer tokens go in Secrets (not ConfigMap data).
 
+**Before changing anything under `upgrade/`, read [upgrade/README.md](upgrade/README.md) and follow its rules.**
+
 ## Review Checklist
 
 When reviewing PRs that touch this directory:

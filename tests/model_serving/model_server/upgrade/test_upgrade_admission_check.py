@@ -3,6 +3,8 @@ import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.job import Job
 from ocp_resources.namespace import Namespace
+from ocp_resources.pod import Pod
+from timeout_sampler import TimeoutExpiredError
 
 from tests.model_serving.model_server.upgrade.admission_check_upgrade_config import (
     AC_ADMISSION_CHECK_NAME,
@@ -174,17 +176,27 @@ class TestAdmissionCheckPostUpgrade:
 
     @pytest.mark.post_upgrade
     @pytest.mark.dependency(depends=["ac_approved"])
-    def test_job_completes_after_admission(
-        self,
-        admission_check_job: Job,
-    ) -> None:
+    def test_job_completes_after_admission(self, admin_client: DynamicClient, admission_check_job: Job) -> None:
         """Verify Job completes after Workload is admitted."""
-        admission_check_job.wait_for_condition(
-            condition="Complete",
-            status="True",
-            timeout=Timeout.TIMEOUT_2MIN,
-        )
-        LOGGER.info(
-            "[POST-UPGRADE] PASS: Job completed after admission",
-            job=admission_check_job.name,
-        )
+        try:
+            admission_check_job.wait_for_condition(
+                condition="Complete",
+                status="True",
+                timeout=Timeout.TIMEOUT_2MIN,
+            )
+        except TimeoutExpiredError:
+            pods = Pod.get(
+                client=admin_client,
+                namespace=admission_check_job.namespace,
+                label_selector=f"job-name={admission_check_job.name}",
+            )
+            pod_states = {
+                pod.name: [
+                    (status.state.waiting or status.state.terminated or {}).get("reason") or pod.instance.status.phase
+                    for status in pod.instance.status.containerStatuses or []
+                ]
+                or pod.instance.status.phase
+                for pod in pods
+            }
+            pytest.fail(f"Job '{admission_check_job.name}' did not complete after admission. Pods: {pod_states}")
+        LOGGER.info("[POST-UPGRADE] PASS: Job completed after admission", job=admission_check_job.name)
