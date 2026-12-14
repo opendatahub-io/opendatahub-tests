@@ -1,6 +1,7 @@
 import tempfile
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from typing import Self
 
 import httpx
@@ -10,6 +11,7 @@ from ocp_resources.route import Route
 from ogx_client import APIError, OgxClient
 
 from tests.ogx.constants import OGX_CLIENT_VERIFY_SSL
+from tests.ogx.utils import wait_for_ogx_client_ready
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -41,6 +43,12 @@ def _build_tenant_client(
             http_client=http_client,
             timeout=60,
         )
+        # The praxis suite builds its own clients (it does not use the `ogx_client`
+        # fixture), so wait for the OGX server to be reachable/serving before the
+        # isolation assertions run - otherwise a still-starting server behind the
+        # route returns the OpenShift "Application is not available" error page and
+        # the tests fail with an unrelated InternalServerError.
+        wait_for_ogx_client_ready(client=client)
         yield client
     finally:
         http_client.close()
@@ -110,16 +118,22 @@ class TestOgxPraxisTenantIsolation:
             ]
 
             # 1. User A uploads file
-            with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
+            with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=False) as tmp_file:
                 tmp_file.write("Sensitive tenant-alpha document content.")
-                tmp_file.flush()
-
+            tmp_path = Path(tmp_file.name)
+            try:
+                # ogx-client requires bytes, an IOBase instance, or a PathLike for
+                # file uploads - tempfile's _TemporaryFileWrapper is none of those
+                # and TextIOWrapper.seek() takes no keyword arguments, so pass a
+                # Path and let the client open the file itself.
                 uploaded_file = client_tenant_a.files.create(
-                    file=tmp_file.name,
+                    file=tmp_path,
                     purpose="assistants",
                 )
                 file_id = uploaded_file.id
                 LOGGER.info(f"User A created file {file_id} in tenant-alpha")
+            finally:
+                tmp_path.unlink()
 
             try:
                 # 2. User A can retrieve own file
@@ -239,11 +253,17 @@ class TestOgxPraxisTenantIsolation:
                 vs_id_b = vs_b.id
 
                 # User A uploads file in Tenant Alpha
-                with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
+                with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=False) as tmp_file:
                     tmp_file.write("Attachment file content.")
-                    tmp_file.flush()
-                    file_a = client_tenant_a.files.create(file=tmp_file.name, purpose="assistants")
-                    file_id_a = file_a.id
+                tmp_path = Path(tmp_file.name)
+                try:
+                    # ogx-client requires bytes, an IOBase instance, or a PathLike
+                    # for file uploads; tempfile's _TemporaryFileWrapper is none of
+                    # those, so pass a Path and let the client open the file itself.
+                    file_a = client_tenant_a.files.create(file=tmp_path, purpose="assistants")
+                finally:
+                    tmp_path.unlink()
+                file_id_a = file_a.id
 
                 # Case 1: User B tries to attach User A's file to Tenant B's vector store (foreign file)
                 with pytest.raises((APIError, httpx.HTTPStatusError)) as exc_info1:
