@@ -10,6 +10,7 @@ from ocp_resources.route import Route
 from ogx_client import APIError, OgxClient
 
 from tests.ogx.constants import OGX_CLIENT_VERIFY_SSL
+from tests.ogx.utils import wait_for_ogx_client_ready
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -41,6 +42,12 @@ def _build_tenant_client(
             http_client=http_client,
             timeout=60,
         )
+        # The praxis suite builds its own clients (it does not use the `ogx_client`
+        # fixture), so wait for the OGX server to be reachable/serving before the
+        # isolation assertions run - otherwise a still-starting server behind the
+        # route returns the OpenShift "Application is not available" error page and
+        # the tests fail with an unrelated InternalServerError.
+        wait_for_ogx_client_ready(client=client)
         yield client
     finally:
         http_client.close()
@@ -113,9 +120,12 @@ class TestOgxPraxisTenantIsolation:
             with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
                 tmp_file.write("Sensitive tenant-alpha document content.")
                 tmp_file.flush()
-
+                # ogx-client requires bytes, an IOBase instance, or a PathLike for
+                # file uploads - passing the path as a str raises RuntimeError.
+                # Rewind before handing the open handle to the client.
+                tmp_file.seek(offset=0)
                 uploaded_file = client_tenant_a.files.create(
-                    file=tmp_file.name,
+                    file=tmp_file,
                     purpose="assistants",
                 )
                 file_id = uploaded_file.id
@@ -242,7 +252,10 @@ class TestOgxPraxisTenantIsolation:
                 with tempfile.NamedTemporaryFile(mode="w+", suffix=".txt", delete=True) as tmp_file:
                     tmp_file.write("Attachment file content.")
                     tmp_file.flush()
-                    file_a = client_tenant_a.files.create(file=tmp_file.name, purpose="assistants")
+                    # ogx-client requires bytes, an IOBase instance, or a PathLike
+                    # for file uploads - passing the path as a str raises RuntimeError.
+                    tmp_file.seek(offset=0)
+                    file_a = client_tenant_a.files.create(file=tmp_file, purpose="assistants")
                     file_id_a = file_a.id
 
                 # Case 1: User B tries to attach User A's file to Tenant B's vector store (foreign file)

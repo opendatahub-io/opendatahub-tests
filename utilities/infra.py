@@ -157,6 +157,20 @@ def create_ns(
                     wait_for_serverless_pods_deletion(resource=ns, admin_client=admin_client)
     else:
         namespace_kwargs["client"] = unprivileged_client
+        # A project created via ProjectRequest fails with 409 AlreadyExists when a
+        # project with the same (fixed) name is left behind by a previous, incomplete
+        # run - which is the normal state after an aborted upgrade cycle (the
+        # pre/post-upgrade stages reuse fixed names and skip teardown). Clean up the
+        # stale project so every cycle starts from a fresh namespace instead of
+        # failing. Randomized names never hit this path.
+        existing_ns = Namespace(client=admin_client, name=name)
+        if existing_ns.exists:
+            LOGGER.warning(
+                f"Namespace/Project {name} already exists (stale state from a previous run), "
+                "deleting it before creating a fresh one"
+            )
+            existing_ns.clean_up()
+            existing_ns.wait_for_delete(timeout=delete_timeout)
         project = ProjectRequest(**namespace_kwargs).deploy()
         if _labels := namespace_kwargs.get("label", {}):
             # To patch the namespace, admin client is required
