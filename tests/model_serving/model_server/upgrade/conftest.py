@@ -528,10 +528,9 @@ def auth_inference_token_fixture(
 ) -> str:
     """Authentication token for upgrade tests.
 
-    Pre-upgrade: creates a fresh token and returns it (also persisted to
-    the baseline ConfigMap by capture_auth_upgrade_baseline).
-    Post-upgrade: loads the pre-upgrade token from the ConfigMap so
-    inference tests prove the old token still works after the upgrade.
+    Pre-upgrade: creates a token, saves it in a Secret in the auth namespace, and returns it.
+    Post-upgrade: loads the pre-upgrade token from that Secret so inference
+    tests prove the old token still works after the upgrade.
     """
     if pytestconfig.option.post_upgrade:
         return RedactedString(

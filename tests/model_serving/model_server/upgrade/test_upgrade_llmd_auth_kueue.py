@@ -327,6 +327,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_generation_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the observed generation matches the pre-upgrade baseline."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -338,6 +339,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_url_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the inference URL is unchanged after the upgrade."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -349,6 +351,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_replicas_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the replica count matches the pre-upgrade baseline."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -360,6 +363,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_model_uri_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the service still points to the same model URI."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -371,6 +375,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_container_images_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the controller upgrade did not change the model pod images."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -384,6 +389,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_restart_counts_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify model pod restart counts match the pre-upgrade baseline."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -397,6 +403,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_config_refs_exist_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the pre-upgrade LLMInferenceServiceConfig references still resolve."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -408,6 +415,7 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_config_refs_unchanged_post_upgrade(
         self, admin_client: DynamicClient, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the service keeps its pre-upgrade configuration references."""
         baseline = load_resource_baseline(
             client=admin_client,
             namespace=llmisvc_upgrade_auth_and_kueue.namespace,
@@ -419,8 +427,10 @@ class TestLlmdAuthKueuePostUpgrade:
     def test_inference_pool_exists_post_upgrade(
         self, admin_client, llmisvc_upgrade_auth_and_kueue: LLMInferenceService
     ):
+        """Verify the service still has an owned InferencePool after the upgrade."""
         verify_llmisvc_inference_pool_exists(client=admin_client, llmisvc=llmisvc_upgrade_auth_and_kueue)
 
     @pytest.mark.dependency(depends=["llmisvc_exists"])
     def test_httproute_exists_post_upgrade(self, admin_client, llmisvc_upgrade_auth_and_kueue: LLMInferenceService):
+        """Verify an HTTPRoute still exists for the service after the upgrade."""
         verify_llmisvc_httproute_exists(client=admin_client, llmisvc=llmisvc_upgrade_auth_and_kueue)
