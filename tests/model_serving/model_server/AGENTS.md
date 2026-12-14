@@ -147,7 +147,7 @@ class TestDescriptiveClassName:
 
 Upgrade tests use `@pytest.mark.pre_upgrade` and `@pytest.mark.post_upgrade` markers to indicate the test phase. CI runs use `--pre-upgrade` / `--post-upgrade` CLI flags to select which phase to execute. Upgrade tests do not require a separate tier marker.
 
-1. **Pre-upgrade** (`@pytest.mark.pre_upgrade`): deploy resources, send inference, capture baseline to ConfigMap (`capture_upgrade_baseline` fixture).
+1. **Pre-upgrade** (`@pytest.mark.pre_upgrade`): deploy resources, send inference, and save baselines to ConfigMaps in explicit `test_save_*_baseline` tests.
 2. **Operator upgrade happens externally** (Jenkins/CI).
 3. **Post-upgrade** (`@pytest.mark.post_upgrade`): verify resources survived, compare against baseline, re-inference.
 
