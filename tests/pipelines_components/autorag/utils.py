@@ -1,5 +1,6 @@
 """Managed AutoRAG run inputs shared by smoke and upgrade checks."""
 
+import contextlib
 import json
 import shlex
 import uuid
@@ -22,6 +23,7 @@ from tests.pipelines_components.constants import (
     DSPA_S3_BUCKET,
     DSPA_S3_SECRET,
     MINIO_MC_IMAGE,
+    MINIO_UPLOADER_LABELS,
     MINIO_UPLOADER_SECURITY_CONTEXT,
 )
 from tests.pipelines_components.utils import create_pipeline_run_managed
@@ -69,6 +71,7 @@ def upload_autorag_data(client: DynamicClient, namespace: str | None) -> None:
             client=client,
             name=f"autorag-data-uploader-{uuid.uuid4().hex[:8]}",
             namespace=namespace,
+            label=MINIO_UPLOADER_LABELS,
             restart_policy="Never",
             volumes=[
                 {"name": "work", "emptyDir": {}},
@@ -105,6 +108,13 @@ def upload_autorag_data(client: DynamicClient, namespace: str | None) -> None:
             upload_pod.wait_for_status(status="Succeeded", timeout=300)
         except TimeoutExpiredError:
             collect_pod_information(pod=upload_pod)
+            with contextlib.suppress(Exception):
+                LOGGER.error(
+                    "AutoRAG data upload to MinIO failed. `minio-uploader` container logs:\n"
+                    f"{upload_pod.log(container='minio-uploader', timestamps=True, _request_timeout=30)}\n"
+                    "Hint: 'dial tcp ... i/o timeout' usually means MinIO ingress is denied by the "
+                    f"DSPA operand NetworkPolicy — check {MINIO_UPLOADER_LABELS=} still matches its allow-list."
+                )
             raise
 
 

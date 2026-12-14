@@ -1,3 +1,4 @@
+import contextlib
 import os
 import shlex
 import uuid
@@ -5,6 +6,7 @@ from collections.abc import Generator
 from typing import Any
 
 import pytest
+import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.data_science_pipelines_application import DataSciencePipelinesApplication
@@ -27,10 +29,13 @@ from tests.pipelines_components.constants import (
     MANAGED_PIPELINE_POLL_INTERVAL,
     MANAGED_PIPELINE_WAIT_TIMEOUT,
     MINIO_MC_IMAGE,
+    MINIO_UPLOADER_LABELS,
     MINIO_UPLOADER_SECURITY_CONTEXT,
 )
 from tests.pipelines_components.utils import create_pipeline_run_managed, delete_pipeline_run, wait_for_managed_pipeline
 from utilities.general import collect_pod_information
+
+LOGGER = structlog.get_logger(name=__name__)
 
 
 @pytest.fixture(scope="function")
@@ -83,6 +88,7 @@ def automl_train_data(
             client=admin_client,
             name=f"automl-data-uploader-{uuid.uuid4().hex[:8]}",
             namespace=pipelines_namespace.name,
+            label=MINIO_UPLOADER_LABELS,
             restart_policy="Never",
             volumes=[
                 {"name": "work", "emptyDir": {}},
@@ -119,6 +125,13 @@ def automl_train_data(
             upload_pod.wait_for_status(status="Succeeded", timeout=120)
         except TimeoutExpiredError:
             collect_pod_information(pod=upload_pod)
+            with contextlib.suppress(Exception):
+                LOGGER.error(
+                    "AutoML train-data upload to MinIO failed. `minio-uploader` container logs:\n"
+                    f"{upload_pod.log(container='minio-uploader', timestamps=True, _request_timeout=30)}\n"
+                    "Hint: 'dial tcp ... i/o timeout' usually means MinIO ingress is denied by the "
+                    f"DSPA operand NetworkPolicy — check {MINIO_UPLOADER_LABELS=} still matches its allow-list."
+                )
             raise
 
     return destination_key

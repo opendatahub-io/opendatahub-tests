@@ -77,6 +77,14 @@ MINIO_UPLOADER_SECURITY_CONTEXT: dict[str, object] = {
     "runAsNonRoot": True,
     "seccompProfile": {"type": "RuntimeDefault"},
 }
+# Labels a test pod must carry to reach the DSPA MinIO. DSPO ships an operand
+# NetworkPolicy (minio-<DSPA_NAME>) that allows ingress on port 9000 only from the
+# DS Pipelines API-server pods, the DSPO operator, and pods self-identifying as KFP
+# v2 runtime workloads via this label; test data-uploader pods must carry it.
+# IMPORTANT: label only. The matching annotation is read by the KFP cache-server
+# mutating webhook (DSPA apiServer.cacheEnabled=True) and would rewrite the pod into
+# a cached no-op stub; the ocp_resources `label` argument writes metadata.labels only.
+MINIO_UPLOADER_LABELS: dict[str, str] = {"pipelines.kubeflow.org/v2_component": "true"}
 
 # AutoRAG pipeline parameters
 AUTORAG_INPUT_DATA_KEY: str = os.getenv("AUTORAG_INPUT_DATA_KEY", "autorag-smoke/input_data")
