@@ -639,7 +639,9 @@ class TestMultiModelCUDA:
         for container in containers:
             resources = container.get("resources", {})
             limits = resources.get("limits", {})
-            if "nvidia.com/gpu" in limits:
+            # ResourceField objects do not support the `in` operator, read
+            # the value instead
+            if limits.get("nvidia.com/gpu") is not None:
                 gpu_allocated = True
                 LOGGER.info("GPU allocation found", limits=limits)
                 break
