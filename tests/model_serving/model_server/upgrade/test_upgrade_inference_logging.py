@@ -13,6 +13,7 @@ from tests.model_serving.model_server.upgrade.utils import (
     verify_upgrade_baseline_exists,
 )
 from tests.model_serving.model_server.utils import (
+    skip_test,
     verify_inference_response,
     wait_for_isvc_agent_sidecar,
 )
@@ -102,6 +103,20 @@ class TestPostUpgradeInferenceLogging:
         5. Send an inference request via the internal HTTP route and verify a
            successful response.
     """
+
+    @pytest.fixture(scope="class", autouse=True)
+    def skip_if_scenario_not_created(self, model_server_upgrade_namespace: Namespace) -> None:
+        """Skip when pre-upgrade did not create this scenario.
+
+        3.6 branch only: RHOAI 3.5 has no inference-logging upgrade scenario, so on 3.5 -> 3.6
+        upgrades its namespace never exists. Do not copy this skip to main, where the scenario
+        always runs, or to branches whose upgrade sources all create it.
+        """
+        if not model_server_upgrade_namespace.exists:
+            skip_test(
+                reason=f"Namespace '{model_server_upgrade_namespace.name}' not found: the upgrade source "
+                "has no inference-logging scenario (RHOAI 3.5)."
+            )
 
     def test_baseline_exists_post_upgrade(
         self, admin_client: DynamicClient, model_server_upgrade_namespace: Namespace
