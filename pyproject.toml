@@ -5,6 +5,9 @@ fix = true
 output-format = "grouped"
 extend-exclude = ["utilities/manifests"]
 
+[tool.ruff.per-file-target-version]
+"tests/ai_gateway/models_as_a_service/upgrade/migration_upstream.py" = "py312"
+
 [tool.ruff.lint]
 external = ["E402", "E501", "FCN001", "IMG001", "IMG002", "IMG003", "NIT001", "UFN001"]
 
