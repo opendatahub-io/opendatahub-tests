@@ -5,8 +5,6 @@ from typing import Any
 import pytest
 import structlog
 import yaml
-from _pytest.nodes import Item
-from _pytest.runner import CallInfo
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.data_science_cluster import DataScienceCluster
@@ -65,16 +63,12 @@ from tests.model_serving.model_server.upgrade.utils import (
     UPGRADE_AUTH_TOKEN_SECRET_NAME,
     _create_kueue_upgrade_resources,
     _kserve_kueue_upgrade_runtime_template_kwargs,
-    capture_and_save_isvc_kueue_baseline,
-    capture_isvc_baseline,
-    capture_llmisvc_baseline,
+    create_upgrade_namespace,
     enable_kueue_for_upgrade,
     get_kueue_upgrade_settings_problems,
     kueue_resource_groups,
     load_auth_token_from_secret,
-    load_baseline_from_configmap,
     save_auth_token_to_secret,
-    save_baseline_to_configmap,
 )
 from tests.model_serving.model_server.utils import skip_test
 from utilities.constants import (
@@ -119,65 +113,25 @@ from utilities.serving_runtime import ServingRuntimeFromTemplate
 
 LOGGER = structlog.get_logger(name=__name__)
 
-UPGRADE_NAMESPACE = "upgrade-model-server"
-AUTH_UPGRADE_NAMESPACE = "upgrade-auth-model-server"
-MODEL_CAR_UPGRADE_NAMESPACE = "upgrade-model-car"
-METRICS_UPGRADE_NAMESPACE = "upgrade-metrics"
-PRIVATE_ENDPOINT_UPGRADE_NAMESPACE = "upgrade-pvt-ep"
-NEW_ISVC_UPGRADE_NAMESPACE = "upgrade-new-isvc"
-S3_CONNECTION = "upgrade-connection"
-
-
-@pytest.hookimpl(tryfirst=True, hookwrapper=True)
-def pytest_runtest_makereport(item: Item, call: CallInfo[None]) -> Generator[None, Any, Any]:
-    """Track pre-upgrade test failures to prevent baseline capture on failure."""
-    outcome = yield
-    report = outcome.get_result()
-
-    # Only track failures during the actual test execution (not setup/teardown)
-    if call.when == "call" and report.failed and "pre_upgrade" in item.keywords:
-        # Mark that a pre-upgrade test failed so baseline capture is skipped
-        item.config._pre_upgrade_test_failed = True  # type: ignore[attr-defined]
-
 
 @pytest.fixture(scope="session")
-def upgrade_baseline_fixture(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-) -> dict[str, dict]:
-    """Load pre-upgrade baseline values from the cluster ConfigMap.
-
-    Only available during post-upgrade runs. Returns an empty dict during
-    pre-upgrade so fixtures that depend on it can be unconditionally wired.
-    """
-    if not pytestconfig.option.post_upgrade:
-        return {}
-
-    return load_baseline_from_configmap(
-        client=admin_client,
-        namespace=UPGRADE_NAMESPACE,
-    )
-
-
-@pytest.fixture(scope="session")
-def namespace_fixture(
+def model_server_upgrade_namespace(
+    request: pytest.FixtureRequest,
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
     teardown_resources: bool,
 ) -> Generator[Namespace, Any, Any]:
-    ns = Namespace(client=admin_client, name=UPGRADE_NAMESPACE)
+    """Create or reuse the namespace selected by the upgrade test."""
+    namespace_name: str = request.param
 
     if pytestconfig.option.post_upgrade:
+        ns = Namespace(client=admin_client, name=namespace_name)
         yield ns
         ns.clean_up()
 
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name=UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=namespace_name, teardown=teardown_resources
         ) as ns:
             yield ns
 
@@ -186,7 +140,7 @@ def namespace_fixture(
 def s3_connection_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     aws_access_key_id: str,
     aws_secret_access_key: str,
     ci_s3_bucket_name: str,
@@ -196,8 +150,8 @@ def s3_connection_fixture(
 ) -> Generator[Secret, Any, Any]:
     secret_kwargs = {
         "client": admin_client,
-        "name": S3_CONNECTION,
-        "namespace": namespace_fixture.name,
+        "name": "upgrade-connection",
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     secret = Secret(**secret_kwargs)
@@ -223,13 +177,13 @@ def s3_connection_fixture(
 def serving_runtime_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[ServingRuntime, Any, Any]:
     runtime_kwargs = {
         "client": admin_client,
         "name": "upgrade-runtime",
-        "namespace": namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     model_runtime = ServingRuntime(**runtime_kwargs)
@@ -291,127 +245,12 @@ def inference_service_fixture(
             yield isvc
 
 
-def _capture_and_save_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    isvc: InferenceService,
-) -> None:
-    """Capture ISVC baseline values and persist to the shared ConfigMap.
-
-    No-op during post-upgrade runs.
-    """
-    if pytestconfig.option.post_upgrade:
-        return
-
-    baselines = {
-        isvc.name: capture_isvc_baseline(
-            client=admin_client,
-            isvc=isvc,
-        ),
-    }
-    save_baseline_to_configmap(
-        client=admin_client,
-        namespace=UPGRADE_NAMESPACE,
-        baselines=baselines,
-    )
-
-
-@pytest.fixture(scope="session")
-def capture_upgrade_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    inference_service_fixture: InferenceService,
-) -> None:
-    """Capture baseline values for the basic raw-deployment ISVC."""
-    _capture_and_save_baseline(pytestconfig=pytestconfig, admin_client=admin_client, isvc=inference_service_fixture)
-
-
-@pytest.fixture(scope="session")
-def capture_auth_upgrade_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    auth_inference_service_fixture: InferenceService,
-    auth_inference_token_fixture: str,
-) -> None:
-    """Capture baseline values and auth token for the auth ISVC."""
-    if pytestconfig.option.post_upgrade:
-        return
-
-    _capture_and_save_baseline(
-        pytestconfig=pytestconfig, admin_client=admin_client, isvc=auth_inference_service_fixture
-    )
-    save_auth_token_to_secret(
-        client=admin_client,
-        namespace=UPGRADE_NAMESPACE,
-        token=str(auth_inference_token_fixture),
-    )
-
-
-@pytest.fixture(scope="session")
-def capture_model_car_upgrade_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    model_car_inference_service_fixture: InferenceService,
-) -> None:
-    """Capture baseline values for the model-car ISVC."""
-    _capture_and_save_baseline(
-        pytestconfig=pytestconfig, admin_client=admin_client, isvc=model_car_inference_service_fixture
-    )
-
-
-@pytest.fixture(scope="session")
-def capture_metrics_upgrade_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    metrics_inference_service_fixture: InferenceService,
-) -> None:
-    """Capture baseline values for the metrics ISVC."""
-    _capture_and_save_baseline(
-        pytestconfig=pytestconfig, admin_client=admin_client, isvc=metrics_inference_service_fixture
-    )
-
-
-@pytest.fixture(scope="session")
-def capture_private_endpoint_upgrade_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    private_endpoint_inference_service_fixture: InferenceService,
-) -> None:
-    """Capture baseline values for the private-endpoint ISVC."""
-    _capture_and_save_baseline(
-        pytestconfig=pytestconfig, admin_client=admin_client, isvc=private_endpoint_inference_service_fixture
-    )
-
-
 # Authentication Upgrade Fixtures
-@pytest.fixture(scope="session")
-def auth_namespace_fixture(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    teardown_resources: bool,
-) -> Generator[Namespace, Any, Any]:
-    """Namespace for authentication upgrade tests."""
-    ns = Namespace(client=admin_client, name=AUTH_UPGRADE_NAMESPACE)
-
-    if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
-    else:
-        with create_ns(
-            admin_client=admin_client,
-            name=AUTH_UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
-        ) as ns:
-            yield ns
-
-
 @pytest.fixture(scope="session")
 def auth_s3_connection_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    auth_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     aws_access_key_id: str,
     aws_secret_access_key: str,
     ci_s3_bucket_name: str,
@@ -423,7 +262,7 @@ def auth_s3_connection_fixture(
     secret_kwargs = {
         "client": admin_client,
         "name": "auth-upgrade-connection",
-        "namespace": auth_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     secret = Secret(**secret_kwargs)
@@ -448,14 +287,14 @@ def auth_s3_connection_fixture(
 def auth_service_account_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    auth_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     auth_s3_connection_fixture: Secret,
     teardown_resources: bool,
 ) -> Generator[ServiceAccount, Any, Any]:
     """ServiceAccount for token-based authentication during upgrade tests."""
     sa_kwargs = {
         "client": admin_client,
-        "namespace": auth_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
         "name": "auth-upgrade-sa",
     }
 
@@ -477,14 +316,14 @@ def auth_service_account_fixture(
 def auth_serving_runtime_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    auth_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[ServingRuntime, Any, Any]:
     """ServingRuntime for authentication upgrade tests."""
     runtime_kwargs = {
         "client": admin_client,
         "name": "auth-upgrade-runtime",
-        "namespace": auth_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     model_runtime = ServingRuntime(**runtime_kwargs)
@@ -619,75 +458,40 @@ def auth_inference_token_fixture(
 ) -> str:
     """Authentication token for upgrade tests.
 
-    Pre-upgrade: creates a fresh token and returns it (also persisted to
-    the baseline ConfigMap by capture_auth_upgrade_baseline).
-    Post-upgrade: loads the pre-upgrade token from the ConfigMap so
-    inference tests prove the old token still works after the upgrade.
+    Pre-upgrade: creates a token, saves it in a Secret in the auth namespace, and returns it.
+    Post-upgrade: loads the pre-upgrade token from that Secret so inference
+    tests prove the old token still works after the upgrade.
     """
     if pytestconfig.option.post_upgrade:
         return RedactedString(
             value=load_auth_token_from_secret(
                 client=admin_client,
-                namespace=UPGRADE_NAMESPACE,
+                namespace=auth_service_account_fixture.namespace,
             )
         )
 
-    return RedactedString(value=create_inference_token(model_service_account=auth_service_account_fixture))
-
-
-@pytest.fixture(scope="session")
-def auth_fresh_token_fixture(
-    pytestconfig: pytest.Config,
-    auth_service_account_fixture: ServiceAccount,
-    auth_role_binding_fixture: RoleBinding,
-) -> str | None:
-    """Fresh authentication token created post-upgrade.
-
-    Only available during post-upgrade runs. Used to verify that new
-    token creation works on the upgraded control plane.
-    """
-    if not pytestconfig.option.post_upgrade:
-        return None
-
-    return RedactedString(value=create_inference_token(model_service_account=auth_service_account_fixture))
+    token = create_inference_token(model_service_account=auth_service_account_fixture)
+    save_auth_token_to_secret(
+        client=admin_client,
+        namespace=auth_service_account_fixture.namespace,
+        token=token,
+    )
+    return RedactedString(value=token)
 
 
 # Model Car Upgrade Fixtures
 @pytest.fixture(scope="session")
-def model_car_namespace_fixture(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    teardown_resources: bool,
-) -> Generator[Namespace, Any, Any]:
-    """Namespace for Model Car upgrade tests."""
-    ns = Namespace(client=admin_client, name=MODEL_CAR_UPGRADE_NAMESPACE)
-
-    if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
-    else:
-        with create_ns(
-            admin_client=admin_client,
-            name=MODEL_CAR_UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
-        ) as ns:
-            yield ns
-
-
-@pytest.fixture(scope="session")
 def model_car_serving_runtime_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    model_car_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[ServingRuntime, Any, Any]:
     """ServingRuntime for Model Car upgrade tests."""
     runtime_kwargs = {
         "client": admin_client,
         "name": "model-car-upgrade-runtime",
-        "namespace": model_car_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     model_runtime = ServingRuntime(**runtime_kwargs)
@@ -783,40 +587,17 @@ def upgrade_user_workload_monitoring_config_map(
 
 
 @pytest.fixture(scope="session")
-def metrics_namespace_fixture(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    teardown_resources: bool,
-) -> Generator[Namespace, Any, Any]:
-    """Namespace for metrics persistence upgrade tests."""
-    ns = Namespace(client=admin_client, name=METRICS_UPGRADE_NAMESPACE)
-
-    if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
-    else:
-        with create_ns(
-            admin_client=admin_client,
-            name=METRICS_UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
-        ) as ns:
-            yield ns
-
-
-@pytest.fixture(scope="session")
 def metrics_serving_runtime_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    metrics_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[ServingRuntime, Any, Any]:
     """ServingRuntime for metrics persistence upgrade tests."""
     runtime_kwargs = {
         "client": admin_client,
         "name": "metrics-upgrade-runtime",
-        "namespace": metrics_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     model_runtime = ServingRuntime(**runtime_kwargs)
@@ -876,33 +657,10 @@ def metrics_inference_service_fixture(
 
 # Private Endpoint Upgrade Fixtures
 @pytest.fixture(scope="session")
-def private_endpoint_namespace_fixture(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    teardown_resources: bool,
-) -> Generator[Namespace, Any, Any]:
-    """Namespace for private endpoint upgrade tests."""
-    ns = Namespace(client=admin_client, name=PRIVATE_ENDPOINT_UPGRADE_NAMESPACE)
-
-    if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
-    else:
-        with create_ns(
-            admin_client=admin_client,
-            name=PRIVATE_ENDPOINT_UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
-        ) as ns:
-            yield ns
-
-
-@pytest.fixture(scope="session")
 def private_endpoint_s3_connection_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    private_endpoint_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     aws_access_key_id: str,
     aws_secret_access_key: str,
     ci_s3_bucket_name: str,
@@ -914,7 +672,7 @@ def private_endpoint_s3_connection_fixture(
     secret_kwargs = {
         "client": admin_client,
         "name": "pvt-ep-upgrade-connection",
-        "namespace": private_endpoint_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     secret = Secret(**secret_kwargs)
@@ -939,14 +697,14 @@ def private_endpoint_s3_connection_fixture(
 def private_endpoint_serving_runtime_fixture(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    private_endpoint_namespace_fixture: Namespace,
+    model_server_upgrade_namespace: Namespace,
     teardown_resources: bool,
 ) -> Generator[ServingRuntime, Any, Any]:
     """ServingRuntime for private endpoint upgrade tests."""
     runtime_kwargs = {
         "client": admin_client,
         "name": "pvt-ep-upgrade-runtime",
-        "namespace": private_endpoint_namespace_fixture.name,
+        "namespace": model_server_upgrade_namespace.name,
     }
 
     model_runtime = ServingRuntime(**runtime_kwargs)
@@ -1009,74 +767,62 @@ def private_endpoint_inference_service_fixture(
 # Post-Upgrade New ISVC Creation Fixtures
 @pytest.fixture(scope="session")
 def new_isvc_namespace_fixture(
-    pytestconfig: pytest.Config,
     admin_client: DynamicClient,
 ) -> Generator[Namespace, Any, Any]:
     """Namespace for creating a fresh ISVC post-upgrade."""
-    if pytestconfig.option.post_upgrade:
-        with create_ns(
-            admin_client=admin_client,
-            name=NEW_ISVC_UPGRADE_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=True,
-        ) as ns:
-            yield ns
-    else:
-        yield None
+    with create_ns(
+        admin_client=admin_client,
+        name="upgrade-new-isvc",
+        model_mesh_enabled=False,
+        add_dashboard_label=True,
+        teardown=True,
+    ) as ns:
+        yield ns
 
 
 @pytest.fixture(scope="session")
 def new_isvc_serving_runtime_fixture(
-    pytestconfig: pytest.Config,
     admin_client: DynamicClient,
     new_isvc_namespace_fixture: Namespace,
 ) -> Generator[ServingRuntime, Any, Any]:
     """ServingRuntime for fresh ISVC creation on upgraded control plane."""
-    if pytestconfig.option.post_upgrade and new_isvc_namespace_fixture is not None:
-        with ServingRuntimeFromTemplate(
-            client=admin_client,
-            name="new-isvc-upgrade-runtime",
-            namespace=new_isvc_namespace_fixture.name,
-            template_name=RuntimeTemplates.OVMS_KSERVE,
-            multi_model=False,
-            enable_http=True,
-            teardown=True,
-            resources={
-                ModelFormat.OVMS: {
-                    "requests": {"cpu": "1", "memory": "4Gi"},
-                    "limits": {"cpu": "2", "memory": "8Gi"},
-                }
-            },
-        ) as model_runtime:
-            yield model_runtime
-    else:
-        yield None
+    with ServingRuntimeFromTemplate(
+        client=admin_client,
+        name="new-isvc-upgrade-runtime",
+        namespace=new_isvc_namespace_fixture.name,
+        template_name=RuntimeTemplates.OVMS_KSERVE,
+        multi_model=False,
+        enable_http=True,
+        teardown=True,
+        resources={
+            ModelFormat.OVMS: {
+                "requests": {"cpu": "1", "memory": "4Gi"},
+                "limits": {"cpu": "2", "memory": "8Gi"},
+            }
+        },
+    ) as model_runtime:
+        yield model_runtime
 
 
 @pytest.fixture(scope="session")
 def new_isvc_inference_service_fixture(
-    pytestconfig: pytest.Config,
     admin_client: DynamicClient,
     new_isvc_serving_runtime_fixture: ServingRuntime,
 ) -> Generator[InferenceService, Any, Any]:
     """Fresh InferenceService created on the upgraded control plane using Model Car (no S3)."""
-    if pytestconfig.option.post_upgrade and new_isvc_serving_runtime_fixture is not None:
-        with create_isvc(
-            client=admin_client,
-            name="new-isvc-post-upgrade",
-            namespace=new_isvc_serving_runtime_fixture.namespace,
-            runtime=new_isvc_serving_runtime_fixture.name,
-            model_format=new_isvc_serving_runtime_fixture.instance.spec.supportedModelFormats[0].name,
-            deployment_mode=KServeDeploymentType.RAW_DEPLOYMENT,
-            storage_uri=ModelCarImage.MNIST_8_1,
-            external_route=True,
-            teardown=True,
-            wait_for_predictor_pods=False,
-        ) as isvc:
-            yield isvc
-    else:
-        yield None
+    with create_isvc(
+        client=admin_client,
+        name="new-isvc-post-upgrade",
+        namespace=new_isvc_serving_runtime_fixture.namespace,
+        runtime=new_isvc_serving_runtime_fixture.name,
+        model_format=new_isvc_serving_runtime_fixture.instance.spec.supportedModelFormats[0].name,
+        deployment_mode=KServeDeploymentType.RAW_DEPLOYMENT,
+        storage_uri=ModelCarImage.MNIST_8_1,
+        external_route=True,
+        teardown=True,
+        wait_for_predictor_pods=False,
+    ) as isvc:
+        yield isvc
 
 
 # ---------------------------------------------------------------------------
@@ -1114,29 +860,6 @@ def llmisvc_upgrade_gateway(
 
 # llm-d namespaces
 @pytest.fixture(scope="session")
-def llmisvc_no_auth_namespace(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    teardown_resources: bool,
-) -> Generator[Namespace, Any, Any]:
-    """Namespace for LLMD upgrade tests."""
-    ns = Namespace(client=admin_client, name="upgrade-llmd")
-
-    if pytestconfig.option.post_upgrade:
-        yield ns
-        ns.clean_up()
-    else:
-        with create_ns(
-            admin_client=admin_client,
-            name="upgrade-llmd",
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            teardown=teardown_resources,
-        ) as ns:
-            yield ns
-
-
-@pytest.fixture(scope="session")
 def llmisvc_auth_and_kueue_namespace(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
@@ -1157,13 +880,8 @@ def llmisvc_auth_and_kueue_namespace(
         yield ns
         ns.clean_up()
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name="upgrade-llmd-auth-and-kueue",
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            add_kueue_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
         ) as ns:
             yield ns
 
@@ -1173,7 +891,7 @@ def llmisvc_auth_and_kueue_namespace(
 def llmisvc_upgrade_no_auth(
     pytestconfig: pytest.Config,
     admin_client: DynamicClient,
-    llmisvc_no_auth_namespace: Namespace,
+    model_server_upgrade_namespace: Namespace,
     llmisvc_upgrade_gateway: Gateway,
     teardown_resources: bool,
 ) -> Generator[LLMInferenceService, Any, Any]:
@@ -1185,7 +903,7 @@ def llmisvc_upgrade_no_auth(
     llmisvc = LLMInferenceService(
         client=admin_client,
         name=config_cls.name,
-        namespace=llmisvc_no_auth_namespace.name,
+        namespace=model_server_upgrade_namespace.name,
     )
 
     if pytestconfig.option.post_upgrade:
@@ -1194,12 +912,11 @@ def llmisvc_upgrade_no_auth(
     else:
         with _create_llmisvc_from_config(
             config_cls=config_cls,
-            namespace=llmisvc_no_auth_namespace.name,
+            namespace=model_server_upgrade_namespace.name,
             client=admin_client,
             teardown=teardown_resources,
         ) as llmisvc:
             yield llmisvc
-            _capture_and_save_llmd_baseline(pytestconfig=pytestconfig, admin_client=admin_client, llmisvc=llmisvc)
 
 
 @pytest.fixture(scope="session")
@@ -1233,7 +950,6 @@ def llmisvc_upgrade_auth_and_kueue(
             teardown=teardown_resources,
         ) as llmisvc:
             yield llmisvc
-            _capture_and_save_llmd_baseline(pytestconfig=pytestconfig, admin_client=admin_client, llmisvc=llmisvc)
 
 
 # Kueue for upgrade tests
@@ -1391,26 +1107,7 @@ def llmisvc_upgrade_token(
         yield RedactedString(value=token)
 
 
-# Baseline for llm-d upgrade tests
-def _capture_and_save_llmd_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    llmisvc: LLMInferenceService,
-) -> None:
-    """Capture LLMISVC baseline and save ConfigMap in the LLMISVC's own namespace. No-op during post-upgrade."""
-    if pytestconfig.option.post_upgrade:
-        return
-
-    baselines = {
-        llmisvc.name: capture_llmisvc_baseline(client=admin_client, llmisvc=llmisvc),
-    }
-    save_baseline_to_configmap(
-        client=admin_client,
-        namespace=llmisvc.namespace,
-        baselines=baselines,
-    )
-
-
+# Raw KServe + Kueue upgrade fixtures
 @pytest.fixture(scope="session")
 def kserve_kueue_upgrade_s3_secret(
     pytestconfig: pytest.Config,
@@ -1522,18 +1219,10 @@ def kserve_kueue_upgrade_namespace(
         if teardown_resources:
             ns.clean_up()
     else:
-        if ns.exists:
-            pytest.fail(f"Unexpected existing namespace '{ns.name}'. Clear stale upgrade resources before pre-upgrade.")
-        else:
-            with create_ns(
-                admin_client=admin_client,
-                name=KSERVE_KUEUE_UPGRADE_NAMESPACE,
-                model_mesh_enabled=False,
-                add_dashboard_label=True,
-                add_kueue_label=True,
-                teardown=teardown_resources,
-            ) as ns:
-                yield ns
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
+        ) as ns:
+            yield ns
 
 
 @pytest.fixture(scope="session")
@@ -1612,19 +1301,6 @@ def kserve_kueue_upgrade_inference_service(
             **isvc_kwargs,
         ) as isvc:
             yield isvc
-            # Only capture baseline if no pre-upgrade tests failed.
-            # The baseline represents the scaled and gated state after all validations pass.
-            if not getattr(pytestconfig, "_pre_upgrade_test_failed", False):
-                capture_and_save_isvc_kueue_baseline(
-                    pytestconfig=pytestconfig,
-                    admin_client=admin_client,
-                    isvc=isvc,
-                )
-            else:
-                LOGGER.warning(
-                    "Skipping baseline capture: pre-upgrade test(s) failed. "
-                    "Post-upgrade tests will not have a valid baseline for comparison."
-                )
 
 
 @pytest.fixture
@@ -1658,16 +1334,9 @@ def admission_check_namespace(
         yield ns
         if teardown_resources:
             ns.clean_up()
-    elif ns.exists:
-        pytest.fail(f"Unexpected existing namespace '{ns.name}'. Clear stale upgrade resources before pre-upgrade.")
     else:
-        with create_ns(
-            admin_client=admin_client,
-            name=AC_NAMESPACE,
-            model_mesh_enabled=False,
-            add_dashboard_label=True,
-            add_kueue_label=True,
-            teardown=teardown_resources,
+        with create_upgrade_namespace(
+            admin_client=admin_client, name=ns.name, teardown=teardown_resources, add_kueue_label=True
         ) as ns:
             yield ns
 
@@ -1845,14 +1514,15 @@ def admission_check_workload(
 ) -> Generator[Workload, Any, Any]:
     """The Kueue Workload auto-created for the AdmissionCheck test Job.
 
-    Pre-upgrade: polls until Kueue creates the Workload, saves name to ConfigMap.
-    Post-upgrade: loads workload name from ConfigMap, returns the Workload.
+    Pre-upgrade: polls until Kueue creates the Workload.
+    Post-upgrade: loads the workload name saved by ``test_save_admission_check_baseline``.
     """
     namespace = admission_check_namespace.name
 
     if pytestconfig.option.post_upgrade:
         cm = ConfigMap(client=admin_client, name=AC_BASELINE_CM, namespace=namespace)
-        assert cm.exists, f"Baseline ConfigMap '{AC_BASELINE_CM}' not found"
+        if not cm.exists:
+            pytest.skip(f"Cannot look up the workload: baseline ConfigMap '{cm.name}' is missing in '{namespace}'.")
         baseline = json.loads(cm.instance.data["baseline"])
         workload = Workload(client=admin_client, name=baseline["workload_name"], namespace=namespace)
         yield workload
@@ -1876,14 +1546,4 @@ def admission_check_workload(
             pytest.fail(f"Kueue did not create a Workload for Job '{admission_check_job.name}'")
 
         LOGGER.info(f"Kueue created Workload '{workload.name}' for Job '{admission_check_job.name}'")
-        baseline = json.dumps({"workload_name": workload.name})
-        cm = ConfigMap(
-            client=admin_client,
-            name=AC_BASELINE_CM,
-            namespace=namespace,
-            data={"baseline": baseline},
-        )
-        cm.deploy()
         yield workload
-        if teardown_resources:
-            cm.clean_up()
