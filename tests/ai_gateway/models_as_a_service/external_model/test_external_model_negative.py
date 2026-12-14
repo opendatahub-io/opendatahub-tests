@@ -146,7 +146,11 @@ class TestExternalModelNegativeGateway:
         maas_unprivileged_model_namespace: Namespace,
         external_model_api_key: str,
     ) -> None:
-        """Given a valid API key and unknown model path, when a chat request is sent, then the gateway returns 404."""
+        """Given a valid API key and unknown model path, when a chat request is sent, then the gateway returns 404.
+
+        Requires: Inference operator's ExternalModel controller must be installed and operational
+        to create HTTPRoute for the external model (fixture will tolerate missing HTTPRoute).
+        """
         url = (
             f"{maas_scheme}://{maas_host}"
             f"/{maas_unprivileged_model_namespace.name}"
