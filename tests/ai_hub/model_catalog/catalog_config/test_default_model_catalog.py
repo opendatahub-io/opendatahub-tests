@@ -376,10 +376,11 @@ class TestModelCatalogDefaultData:
                 f"Model {model['name']} missing REQUIRED fields in API: {api_missing_required}"
             )
 
-            # Check 'license' field presence without value comparison (API transforms format and tested u/s)
+            # Check 'license' field presence without value comparison (API transforms format and tested u/s).
+            # A null YAML license is absent: the API omits null fields from its response.
             if "license" in all_model_fields:
-                yaml_has_license = "license" in model
-                api_has_license = "license" in api_model
+                yaml_has_license = model.get("license") is not None
+                api_has_license = api_model.get("license") is not None
                 assert yaml_has_license == api_has_license, (
                     f"License field presence mismatch for {model['name']}: "
                     f"YAML has license={yaml_has_license}, API has license={api_has_license}"
