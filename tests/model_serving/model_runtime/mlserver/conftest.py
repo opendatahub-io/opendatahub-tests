@@ -316,6 +316,7 @@ def mlserver_pvc_inference_service(
     mlserver_model_pvc: PersistentVolumeClaim,
     mlserver_pvc_downloaded_model_data: str,
     mlserver_model_service_account: ServiceAccount,
+    supported_accelerator_type: str | None,
 ) -> Generator[InferenceService, Any, Any]:
     """Create an MLServer InferenceService using PVC storage.
 
@@ -349,6 +350,13 @@ def mlserver_pvc_inference_service(
         resources = copy.deepcopy(params["resources"])
     else:
         resources = copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
+
+    gpu_count = params.get("gpu_count", 0)
+    if gpu_count > 0:
+        accelerator = (supported_accelerator_type or "").lower()
+        identifier = MLSERVER_ACCELERATOR_IDENTIFIER.get(accelerator, Labels.Nvidia.NVIDIA_COM_GPU)
+        resources["requests"][identifier] = gpu_count
+        resources["limits"][identifier] = gpu_count
 
     isvc_kwargs: dict[str, Any] = {
         "client": admin_client,
