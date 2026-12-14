@@ -43,7 +43,9 @@ class TestPreUpgradeModelServer:
         assert inference_service_fixture.exists, f"InferenceService {inference_service_fixture.name} does not exist"
 
     @pytest.mark.dependency(depends=["raw_deployment_exists"])
-    def test_save_baseline(self, admin_client: DynamicClient, inference_service_fixture: InferenceService) -> None:
+    def test_save_raw_deployment_baseline(
+        self, admin_client: DynamicClient, inference_service_fixture: InferenceService
+    ) -> None:
         """Save the raw deployment baseline for post-upgrade comparison."""
         baseline = capture_isvc_baseline(client=admin_client, isvc=inference_service_fixture)
         cm = save_baseline_to_configmap(
