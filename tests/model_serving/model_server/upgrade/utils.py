@@ -1,5 +1,8 @@
 import json
+from base64 import b64decode
 from collections.abc import Generator
+from contextlib import contextmanager
+from functools import cache
 from typing import Any, TypedDict
 
 import pytest
@@ -10,6 +13,7 @@ from ocp_resources.data_science_cluster import DataScienceCluster
 from ocp_resources.deployment import Deployment
 from ocp_resources.gateway import Gateway
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.namespace import Namespace
 from ocp_resources.prometheus import Prometheus
 from ocp_resources.route import Route
 from ocp_resources.secret import Secret
@@ -21,7 +25,7 @@ from tests.model_serving.model_server.upgrade.kserve_kueue_upgrade_config import
     KSERVE_KUEUE_POD_MEMORY_LIMIT,
     KSERVE_KUEUE_POD_MEMORY_REQUEST,
 )
-from tests.model_serving.model_server.utils import verify_inference_response
+from tests.model_serving.model_server.utils import skip_test, verify_inference_response
 from utilities.constants import (
     Annotations,
     DscComponents,
@@ -33,7 +37,7 @@ from utilities.constants import (
 )
 from utilities.exceptions import PodContainersRestartError, ResourceMismatchError
 from utilities.general import create_isvc_label_selector_str
-from utilities.infra import get_inference_serving_runtime, get_pods_by_isvc_label
+from utilities.infra import create_ns, get_inference_serving_runtime, get_pods_by_isvc_label
 from utilities.kueue_utils import (
     ClusterQueue,
     Kueue,
@@ -55,6 +59,43 @@ LOGGER = structlog.get_logger(name=__name__)
 
 UPGRADE_BASELINE_CM_NAME = "upgrade-test-baseline"
 UPGRADE_AUTH_TOKEN_SECRET_NAME = "upgrade-test-auth-token"  # pragma: allowlist secret
+
+
+@contextmanager
+def create_upgrade_namespace(
+    admin_client: DynamicClient,
+    name: str,
+    teardown: bool,
+    add_kueue_label: bool = False,
+) -> Generator[Namespace, Any, Any]:
+    """Create a pre-upgrade namespace, or skip if it already exists.
+
+    An existing namespace means pre-upgrade already ran for this scenario and
+    its resources are waiting for the post-upgrade run.
+
+    Args:
+        admin_client: Kubernetes client with admin privileges.
+        name: Namespace name.
+        teardown: Delete the namespace when the context exits.
+        add_kueue_label: Label the namespace for Kueue management.
+
+    Yields:
+        The created namespace.
+    """
+    if Namespace(client=admin_client, name=name).exists:
+        skip_test(
+            reason=f"Namespace '{name}' already exists: pre-upgrade already ran for this scenario. "
+            "Run post-upgrade, or delete the namespace to start over."
+        )
+    with create_ns(
+        admin_client=admin_client,
+        name=name,
+        model_mesh_enabled=False,
+        add_dashboard_label=True,
+        add_kueue_label=add_kueue_label,
+        teardown=teardown,
+    ) as ns:
+        yield ns
 
 
 def _kserve_kueue_upgrade_runtime_template_kwargs(
@@ -737,25 +778,6 @@ def _create_kueue_upgrade_resources(
                 yield local_queue
 
 
-def capture_and_save_isvc_kueue_baseline(
-    pytestconfig: pytest.Config,
-    admin_client: DynamicClient,
-    isvc: InferenceService,
-) -> None:
-    """Capture Kueue ISVC baseline and save ConfigMap in the ISVC namespace. No-op during post-upgrade."""
-    if pytestconfig.option.post_upgrade:
-        return
-
-    baselines = {
-        isvc.name: capture_isvc_kueue_baseline(client=admin_client, isvc=isvc),
-    }
-    save_baseline_to_configmap(
-        client=admin_client,
-        namespace=isvc.namespace,
-        baselines=baselines,
-    )
-
-
 def kueue_resource_groups(
     flavor_name: str,
     cpu_quota: int,
@@ -841,43 +863,72 @@ def save_baseline_to_configmap(
     ) from last_conflict
 
 
-def load_baseline_from_configmap(
+def verify_upgrade_baseline_exists(
+    client: DynamicClient, namespace: str, cm_name: str = UPGRADE_BASELINE_CM_NAME
+) -> None:
+    """Fail without a traceback if the pre-upgrade baseline ConfigMap is missing.
+
+    Args:
+        client: Kubernetes dynamic client.
+        namespace: Namespace where the pre-upgrade tests saved the ConfigMap.
+        cm_name: Name of the expected baseline ConfigMap.
+    """
+    cm = ConfigMap(client=client, name=cm_name, namespace=namespace)
+    if not cm.exists:
+        pytest.fail(
+            reason=f"Pre-upgrade baseline ConfigMap '{cm.name}' not found in namespace '{cm.namespace}'.",
+            pytrace=False,
+        )
+    LOGGER.info(event="[POST-UPGRADE] Baseline ConfigMap found", name=cm.name, namespace=cm.namespace)
+
+
+@cache
+def load_resource_baseline(
     client: DynamicClient,
     namespace: str,
-    cm_name: str = UPGRADE_BASELINE_CM_NAME,
-) -> dict[str, ISVCBaseline]:
+    resource_name: str,
+) -> dict[str, Any]:
     """
-    Load baselines from the ConfigMap on the cluster.
+    Load one serving resource's baseline, skipping if its ConfigMap is absent.
 
     Args:
         client: DynamicClient instance
         namespace: Namespace where the ConfigMap was created
-        cm_name: Name of the ConfigMap to load from
+        resource_name: Name of the ISVC or LLMISVC
 
     Returns:
-        Dict mapping ISVC names to their baseline dicts
+        Baseline values for the requested resource
 
     Raises:
-        AssertionError: If ConfigMap does not exist or has no baseline data
+        AssertionError: If the ConfigMap exists but its baseline data is missing or invalid
     """
     cm = ConfigMap(
         client=client,
-        name=cm_name,
+        name=UPGRADE_BASELINE_CM_NAME,
         namespace=namespace,
     )
 
     if not cm.exists:
-        raise AssertionError(
-            f"Baseline ConfigMap '{cm_name}' not found in namespace '{namespace}'. "
-            f"Ensure pre-upgrade tests ran successfully."
+        skip_test(
+            f"Cannot compare '{resource_name}' with its pre-upgrade baseline: "
+            f"ConfigMap '{cm.name}' not found in namespace '{namespace}'."
         )
 
     cm_data = cm.instance.data or {}
     raw = cm_data.get("baseline")
     if not raw:
-        raise AssertionError(f"Baseline ConfigMap '{cm_name}' has no 'baseline' key in data.")
+        raise AssertionError(f"Baseline ConfigMap '{cm.name}' in namespace '{namespace}' has no 'baseline' data.")
 
-    return json.loads(raw)
+    baselines = json.loads(raw)
+    assert isinstance(baselines, dict), (
+        f"Baseline ConfigMap '{cm.name}' in namespace '{namespace}' must map names to records"
+    )
+    baseline = baselines.get(resource_name)
+    assert isinstance(baseline, dict) and baseline, (
+        f"Missing or invalid baseline for '{resource_name}' in ConfigMap '{cm.name}' in namespace '{namespace}'. "
+        f"Available: {sorted(baselines)}"
+    )
+    return baseline
 
 
 def save_auth_token_to_secret(
@@ -934,10 +985,8 @@ def load_auth_token_from_secret(
         The pre-upgrade bearer token
 
     Raises:
-        AssertionError: If Secret or token key is missing
+        AssertionError: If the Secret or token is missing.
     """
-    import base64
-
     secret = Secret(
         client=client,
         name=UPGRADE_AUTH_TOKEN_SECRET_NAME,
@@ -947,40 +996,17 @@ def load_auth_token_from_secret(
     if not secret.exists:
         raise AssertionError(
             f"Auth token Secret '{UPGRADE_AUTH_TOKEN_SECRET_NAME}' not found in namespace '{namespace}'. "
-            f"Ensure pre-upgrade tests ran successfully."
+            "Ensure pre-upgrade tests saved the token."
         )
 
     secret_data = secret.instance.data or {}
     encoded_token = secret_data.get("auth_token")
     if not encoded_token:
         raise AssertionError(
-            f"Auth token Secret '{UPGRADE_AUTH_TOKEN_SECRET_NAME}' has no 'auth_token' key. "
-            f"Ensure the pre-upgrade auth tests captured the token."
+            f"Auth token Secret '{UPGRADE_AUTH_TOKEN_SECRET_NAME}' in namespace '{namespace}' has no 'auth_token' data."
         )
 
-    return base64.b64decode(encoded_token).decode()
-
-
-def get_isvc_baseline(baselines: dict[str, ISVCBaseline], isvc_name: str) -> ISVCBaseline:
-    """
-    Retrieve the baseline for a specific ISVC, failing fast if missing.
-
-    Args:
-        baselines: Dict mapping ISVC names to their baseline dicts
-        isvc_name: Name of the InferenceService
-
-    Returns:
-        The ISVCBaseline for the given ISVC
-
-    Raises:
-        AssertionError: If the baseline is missing for this ISVC
-    """
-    baseline = baselines.get(isvc_name)
-    assert baseline is not None, (
-        f"Missing baseline for InferenceService '{isvc_name}'. "
-        f"Ensure pre-upgrade tests captured the baseline. Available: {sorted(baselines.keys())}"
-    )
-    return baseline
+    return b64decode(encoded_token).decode()
 
 
 def verify_isvc_pods_not_restarted_against_baseline(
@@ -1251,23 +1277,17 @@ def get_llmisvc_kueue_integration_stats(client: DynamicClient, llmisvc: LLMInfer
 # Used by post-upgrade tests to assert cluster state matches the pre-upgrade baseline.
 
 
-def verify_llmisvc_exists(llmisvc: LLMInferenceService, baseline: dict) -> None:
-    """Verify LLMInferenceService exists after upgrade.
-
-    Steps:
-        1. Assert the LLMInferenceService resource exists on the cluster.
-        2. Log the pre-upgrade RHOAI version from baseline.
+def verify_llmisvc_exists(llmisvc: LLMInferenceService) -> None:
+    """Verify an LLMInferenceService exists after upgrade.
 
     Args:
         llmisvc: The LLMInferenceService to verify.
-        baseline: Pre-upgrade baseline dict.
 
     Raises:
         AssertionError: If the LLMInferenceService does not exist.
     """
     assert llmisvc.exists, f"LLMInferenceService '{llmisvc.name}' not found after upgrade"
-    pre_version = baseline.get("pre_upgrade_rhoai_version", "unknown")
-    LOGGER.info(event=f"[POST-UPGRADE] PASS: '{llmisvc.name}' exists, pre_upgrade_rhoai_version={pre_version}")
+    LOGGER.info(event=f"[POST-UPGRADE] PASS: '{llmisvc.name}' exists")
 
 
 def verify_llmisvc_generation_unchanged(llmisvc: LLMInferenceService, baseline: dict) -> None:
@@ -1351,8 +1371,6 @@ def verify_llmisvc_model_uri_unchanged(llmisvc: LLMInferenceService, baseline: d
     Raises:
         AssertionError: If the model URI has changed.
     """
-    import pytest
-
     pre_upgrade_rhoai_version = baseline.get("pre_upgrade_rhoai_version")
     expected = baseline.get("model_uri")
     if expected is None and (pre_upgrade_rhoai_version is None or pre_upgrade_rhoai_version.startswith("3.3")):
@@ -1508,7 +1526,6 @@ def verify_llmisvc_config_refs_exist(
     Raises:
         AssertionError: If any config CR is missing after upgrade.
     """
-    import pytest
     from pytest_testconfig import config as py_config
 
     from utilities.resources.llm_inference_service_config import LLMInferenceServiceConfig
