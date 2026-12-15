@@ -56,6 +56,7 @@ from utilities.constants import (
     Protocols,
     RuntimeTemplates,
     SeaweedFs,
+    Timeout,
 )
 from utilities.data_science_cluster_utils import update_components_in_dsc
 from utilities.exceptions import ClusterLoginError
@@ -131,6 +132,18 @@ def model_namespace(
     ns = Namespace(client=admin_client, name=request.param["name"])
 
     if pytestconfig.option.post_upgrade:
+        # The pre-upgrade and post-upgrade phases always run in separate
+        # sessions: the namespace was created and retained by a previous
+        # --pre-upgrade run, so reuse it and clean it up at teardown.
+        if not ns.exists:
+            pytest.fail(
+                f"Namespace {ns.name} does not exist. Run the pre-upgrade phase "
+                f"(--pre-upgrade) before running post-upgrade tests."
+            )
+        # A namespace left behind by an aborted run may still be Terminating:
+        # wait for it to become Active so resource creation in the namespace
+        # does not flap.
+        ns.wait_for_status(status=Namespace.Status.ACTIVE, timeout=Timeout.TIMEOUT_2MIN)
         yield ns
         ns.clean_up()
     else:
