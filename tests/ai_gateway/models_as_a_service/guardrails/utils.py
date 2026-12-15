@@ -19,6 +19,7 @@ from tests.ai_gateway.models_as_a_service.guardrails.constants import (
     ECHO_SIM_PORT,
     GUARDRAIL_CHECK_HEADER_PREFIX,
     GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS,
+    GUARDRAIL_UNAVAILABLE_ERROR,
     MAAS_API_SELECTION_PATH,
 )
 from tests.ai_gateway.models_as_a_service.praxis.constants import (
@@ -189,6 +190,46 @@ def wait_for_ai_guardrail_bound(ai_guardrail: AIGuardrail, timeout: int = 300) -
     except TimeoutExpiredError:
         pytest.fail(
             f"AIGuardrail {ai_guardrail.namespace}/{ai_guardrail.name} not bound; "
+            f"status={(ai_guardrail.instance.status or {})}"
+        )
+
+
+def _ai_guardrail_binding_withdrawn(ai_guardrail: AIGuardrail, reason: str) -> bool:
+    status = ai_guardrail.instance.status or {}
+    accepted = next(
+        (condition for condition in status.get("conditions") or [] if condition["type"] == "Accepted"),
+        None,
+    )
+    return bool(
+        accepted
+        and accepted["status"] == "False"
+        and accepted.get("reason") == reason
+        and not status.get("bindingRevision")
+        and not status.get("providerEndpoint")
+    )
+
+
+def wait_for_ai_guardrail_binding_withdrawn(ai_guardrail: AIGuardrail, reason: str, timeout: int = 300) -> None:
+    """Wait until an AIGuardrail is refused and no longer publishes its provider binding.
+
+    Args:
+        ai_guardrail: AIGuardrail to watch.
+        reason: Expected reason of the Accepted=False condition.
+        timeout: Maximum seconds to wait.
+    """
+    try:
+        for withdrawn in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=_ai_guardrail_binding_withdrawn,
+            ai_guardrail=ai_guardrail,
+            reason=reason,
+        ):
+            if withdrawn:
+                return
+    except TimeoutExpiredError:
+        pytest.fail(
+            f"AIGuardrail {ai_guardrail.namespace}/{ai_guardrail.name} binding not withdrawn with reason {reason}; "
             f"status={(ai_guardrail.instance.status or {})}"
         )
 
@@ -522,7 +563,7 @@ def wait_for_guardrail_unavailable_selection(
         maas_api_infra_namespace=maas_api_infra_namespace,
         subscription=subscription,
         model_ref=model_ref,
-        is_expected=lambda selection: selection.get("error") == "guardrail_unavailable",
+        is_expected=lambda selection: selection.get("error") == GUARDRAIL_UNAVAILABLE_ERROR,
         description="MaaS selection to fail closed for an unavailable guardrail",
         requested_subscription=subscription.name,
     )
