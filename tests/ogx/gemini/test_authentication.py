@@ -92,11 +92,20 @@ class TestGeminiPerRequestAuth:
         status_code = exc_info.value.status_code
         assert 400 <= status_code < 500, f"Expected a 4xx client error for an invalid key, got {status_code}"
         # The error payload should identify an authentication / invalid-argument problem
-        # rather than an unrelated failure. Match tolerantly to avoid coupling to exact
-        # provider wording, but still verify the error is about the key.
+        # when the provider describes it. Some upstreams (e.g. Google's edge) return an
+        # opaque body whose message is only "error code: 400"; the OGX server relays it
+        # as-is, so accept that form too - the 4xx status check above is the actual
+        # security gate, together with the follow-up request below.
         error_text = str(exc_info.value.body or exc_info.value).lower()
-        assert any(marker in error_text for marker in ("api_key", "api key", "invalid", "argument", "auth")), (
-            f"Invalid-key error did not describe an authentication/argument problem: {error_text!r}"
+        describes_auth_problem = any(
+            marker in error_text for marker in ("api_key", "api key", "invalid", "argument", "auth")
+        )
+        # Restrict the opaque form to the documented 400 rejection so a 429
+        # ("error code: 429") cannot silently satisfy the invalid-key check.
+        opaque_upstream_error = "error code: 400" in error_text
+        assert describes_auth_problem or opaque_upstream_error, (
+            f"Invalid-key error did not describe an authentication/argument problem "
+            f"(nor was it a known opaque upstream error): {error_text!r}"
         )
 
         follow_up = ogx_client.chat.completions.create(

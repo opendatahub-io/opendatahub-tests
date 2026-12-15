@@ -44,6 +44,8 @@ LIFECYCLE_EVENT_EMISSION_TIMEOUT: int = 240
 
 # Timeouts
 LIFECYCLE_JOB_LABEL_TIMEOUT = 120
+# First evaluation Job on a fresh cluster pulls the ~12GB lm-eval adapter image before Running (measured ~3m)
+LIFECYCLE_JOB_COLD_START_TIMEOUT = 600
 LIFECYCLE_JOB_SUBMIT_TIMEOUT = 600
 
 # Infrastructure failure constants

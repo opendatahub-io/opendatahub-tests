@@ -41,13 +41,11 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     STORAGE_EXHAUSTION_PVC_SIZE,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
+    load_baseline_from_configmap,
     record_pod_image,
     record_static_profile_env,
 )
-from tests.model_serving.model_server.upgrade.utils import (
-    load_baseline_from_configmap,
-    save_baseline_to_configmap,
-)
+from tests.model_serving.model_server.upgrade.utils import save_baseline_to_configmap
 from utilities.constants import (
     KServeDeploymentType,
     ModelFormat,
