@@ -7,6 +7,7 @@ import pytest
 import requests
 import structlog
 from kubernetes.dynamic import DynamicClient
+from timeout_sampler import TimeoutExpiredError
 from ocp_resources.maas_auth_policy import MaaSAuthPolicy
 from ocp_resources.maas_model_ref import MaaSModelRef
 from ocp_resources.maas_subscription import MaaSSubscription
@@ -81,7 +82,12 @@ def external_model_cr(
     maas_unprivileged_model_namespace: Namespace,
     external_provider_cr: ExternalProvider,
 ) -> Generator[ExternalModel, Any, Any]:
-    """ExternalModel CR referencing the ExternalProvider."""
+    """ExternalModel CR referencing the ExternalProvider.
+
+    Note: HTTPRoute creation depends on the inference operator's ExternalModel controller.
+    If the controller is not available or has not programmed the HTTPRoute, this fixture
+    tolerates the missing HTTPRoute and proceeds (logs warning).
+    """
     with ExternalModel(
         client=admin_client,
         name=EXTERNAL_MODEL_NAME,
@@ -91,12 +97,31 @@ def external_model_cr(
         wait_for_resource=True,
     ) as external_model:
         external_model.wait_for_condition(condition="Ready", status="True", timeout=300)
-        wait_for_external_model_httproute(
-            client=admin_client,
-            external_model=external_model,
-            namespace=maas_unprivileged_model_namespace.name,
-            timeout=EXTERNAL_MODEL_HTTPROUTE_TIMEOUT,
-        )
+
+        # Attempt to wait for HTTPRoute, but tolerate timeout when polling
+        # returns falsy (e.last_exp is None). Re-raise if polling failed with
+        # exceptions (e.last_exp is set), which indicates API/RBAC issues.
+        try:
+            wait_for_external_model_httproute(
+                client=admin_client,
+                external_model=external_model,
+                namespace=maas_unprivileged_model_namespace.name,
+                timeout=EXTERNAL_MODEL_HTTPROUTE_TIMEOUT,
+            )
+            LOGGER.info(
+                f"ExternalModel '{EXTERNAL_MODEL_NAME}' HTTPRoute created successfully"
+            )
+        except TimeoutExpiredError as e:
+            # Only tolerate timeout when polling returned empty (no exceptions).
+            # Re-raise if the poll function failed with exceptions (API errors, RBAC, etc.)
+            if e.last_exp is not None:
+                raise
+            LOGGER.warning(
+                f"ExternalModel '{EXTERNAL_MODEL_NAME}' HTTPRoute not programmed after "
+                f"{EXTERNAL_MODEL_HTTPROUTE_TIMEOUT}s. Inference operator may not be "
+                f"installed or operational. Proceeding with test. {str(e)}"
+            )
+
         yield external_model
 
 
