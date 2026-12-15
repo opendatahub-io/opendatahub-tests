@@ -77,14 +77,15 @@ def measured_chat(
         """Wait for policy propagation and a clean echo before measuring one chat."""
         model = guardrails_model_ref.name
         assert model and subscription.namespace
-        attachments = subscription.instance.spec.get("guardrails") or []
-        check_headers = [
+        spec = subscription.instance.spec
+        attachments = (spec.get("guardrails") or []) + (spec.modelRefs[0].get("guardrails") or [])
+        check_headers = {
             guardrail_check_header(
                 namespace=subscription.namespace, guardrail_name=attachment.ref.name, check_name=check_name
             )
             for attachment in attachments
             for check_name in attachment.checks
-        ]
+        }
 
         wait_for_selected_guardrail_checks(
             request_session_http=request_session_http,
@@ -96,7 +97,7 @@ def measured_chat(
         wait_for_guardrail_header_catalog(
             admin_client=admin_client,
             policy_name=MAAS_GATEWAY_AUTH_POLICY_NAME,
-            expected_headers=set(check_headers),
+            expected_headers=check_headers,
             exact=False,
         )
         wait_for_auth_policy_accepted(
@@ -104,7 +105,7 @@ def measured_chat(
         )
         wait_for_guardrail_checks_compiled(
             admin_client=admin_client,
-            check_headers=check_headers,
+            check_headers=sorted(check_headers),
             require_config_hash=True,
         )
 
@@ -208,18 +209,18 @@ class TestMaaSGuardrailCallouts:
     def test_duplicate_checks(
         self,
         measured_chat: Callable[..., requests.Response],
-        input_output_guarded_subscription: MaaSSubscription,
-        input_output_guarded_api_key: str,
+        input_guarded_subscription: MaaSSubscription,
+        input_guarded_api_key: str,
     ) -> None:
-        """Given checks attached at both levels, when a chat succeeds, then each phase calls NeMo only once."""
-        subscription = input_output_guarded_subscription
+        """Given duplicate input and model-only output checks, when a chat succeeds, then each phase runs once."""
+        subscription = input_guarded_subscription
         spec = subscription.instance.spec
         model_entry = spec.modelRefs[0].to_dict()
-        model_entry["guardrails"] = [ref.to_dict() for ref in spec.guardrails]
+        model_entry["guardrails"] = [{**spec.guardrails[0].to_dict(), "checks": [INPUT_CHECK_NAME, OUTPUT_CHECK_NAME]}]
         with ResourceEditor(patches={subscription: {"spec": {"modelRefs": [model_entry]}}}):
             response = measured_chat(
                 subscription=subscription,
-                api_key=input_output_guarded_api_key,
+                api_key=input_guarded_api_key,
                 prompt=CLEAN_PROMPT,
                 nemo={"request": "passed", "response": "passed"},
                 model_requests=1,
@@ -493,12 +494,11 @@ class TestMaaSGuardrailCallouts:
             namespace=guardrails_nemo_server.instance.status.workloadNamespace,
             ensure_exists=True,
         )
-        with ResourceEditor(
-            patches={
-                service: {"spec": {"selector": {"guardrails-e2e": generate_random_name(prefix="no-endpoints")}}},
-                # Roll ExtProc so an existing pooled NeMo connection cannot bypass the outage.
-                pii_ai_guardrail: {"spec": {"provider": {"timeout": "4s"}}},
-            }
+        selector = {"guardrails-e2e": generate_random_name(prefix="no-endpoints")}
+        with (
+            ResourceEditor(patches={service: {"spec": {"selector": selector}}}),
+            # Roll ExtProc so an existing pooled NeMo connection cannot bypass the outage.
+            ResourceEditor(patches={pii_ai_guardrail: {"spec": {"provider": {"timeout": "4s"}}}}),
         ):
             for slices in TimeoutSampler(
                 wait_timeout=60,

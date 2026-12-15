@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import portforward
-import pytest
 import requests
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.deployment import Deployment
@@ -42,9 +41,16 @@ class GuardrailTraffic:
     model: LLMInferenceService
     metrics_token: str = field(repr=False)
 
-    def _scrape(self, pod: Pod, port: int, scheme: str, authenticated: bool = False) -> str:
+    @staticmethod
+    def _pod_identity(pod: Pod) -> tuple[str, int]:
+        """Identify the pod and its container restart generation."""
+        instance = pod.instance
+        return instance.metadata.uid, sum(status.restartCount for status in instance.status.containerStatuses)
+
+    def _scrape(self, pod: Pod, port: int, scheme: str, authenticated: bool = False) -> tuple[tuple[str, int], str]:
         pod_name, namespace = pod.name, pod.namespace
         assert pod_name and namespace, "Metrics scrape requires a named pod and namespace"
+        identity = self._pod_identity(pod=pod)
         with portforward.forward(
             pod_or_service=pod_name,
             namespace=namespace,
@@ -58,7 +64,8 @@ class GuardrailTraffic:
                 timeout=15,
             )
             response.raise_for_status()
-            return response.text
+        assert self._pod_identity(pod=pod) == identity, f"Pod {pod_name} changed during metrics scrape"
+        return identity, response.text
 
     def _extproc_pods(self, selector: str) -> list[Pod]:
         return list(Pod.get(client=self.client, namespace=MAAS_GATEWAY_NAMESPACE, label_selector=selector))
@@ -91,19 +98,14 @@ class GuardrailTraffic:
             if port.name == "metrics"
         )
         snapshot: dict[tuple[str, int], Counter[tuple[str, ...]]] = {}
-        uninstrumented_pods = []
         for pod in extproc_pods:
-            instance = pod.instance
-            exposition = self._scrape(pod=pod, port=metrics_port, scheme="http", authenticated=True)
+            identity, exposition = self._scrape(pod=pod, port=metrics_port, scheme="http", authenticated=True)
             attempts = {
                 labels["phase"]: value
                 for labels, value in _samples(exposition, ATTEMPTS)
                 if labels.get("provider") == "nemo"
             }
-            if not attempts:
-                uninstrumented_pods.append(pod.name)
-                continue
-            assert set(attempts) == {"request", "response"}, f"Incomplete NeMo attempt series: {attempts}"
+            assert set(attempts) == {"request", "response"}, f"Incomplete NeMo attempt series on {pod.name}: {attempts}"
             counters: Counter[tuple[str, ...]] = Counter({
                 (ATTEMPTS, phase): value for phase, value in attempts.items()
             })
@@ -112,12 +114,7 @@ class GuardrailTraffic:
                 for labels, value in _samples(exposition, RESULTS)
                 if labels.get("provider") == "nemo"
             })
-            restarts = sum(status.restartCount for status in instance.status.containerStatuses)
-            snapshot[(instance.metadata.uid, restarts)] = counters
-
-        if before_request and len(uninstrumented_pods) == len(extproc_pods):
-            pytest.skip("Praxis ExtProc does not export the seeded NeMo counters from praxis-proxy/ai#2378")
-        assert not uninstrumented_pods, f"Missing NeMo counters from ExtProc pods: {uninstrumented_pods}"
+            snapshot[identity] = counters
 
         model_pods = [
             pod
@@ -132,14 +129,12 @@ class GuardrailTraffic:
         ]
         assert len(model_pods) == 1, "Expected exactly one echo-model pod"
         model_pod = model_pods[0]
-        instance = model_pod.instance
-        exposition = self._scrape(pod=model_pod, port=ECHO_SIM_PORT, scheme="https")
-        restarts = sum(status.restartCount for status in instance.status.containerStatuses)
+        identity, exposition = self._scrape(pod=model_pod, port=ECHO_SIM_PORT, scheme="https")
         model_samples = list(_samples(exposition, MODEL_REQUESTS))
         assert model_samples, f"Echo model did not expose {MODEL_REQUESTS}; run a successful chat before measuring"
         model_counts: Counter[tuple[str, ...]] = Counter()
         model_counts[(MODEL_REQUESTS,)] = sum(value for _, value in model_samples)
-        snapshot[(instance.metadata.uid, restarts)] = model_counts
+        snapshot[identity] = model_counts
         return snapshot
 
     def post(
