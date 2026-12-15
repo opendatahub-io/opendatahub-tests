@@ -16,6 +16,7 @@ from tests.workbenches.notebooks_server.controller.utils import (
     build_notebook_dict,
     resolve_notebook_image,
 )
+from tests.workbenches.utils import SKIP_EXPECTED_TEST_DEPENDENCY_FAILURE, expected_skip
 from utilities import constants
 from utilities.general import collect_pod_information
 from utilities.infra import create_ns
@@ -27,6 +28,7 @@ from utilities.kueue_utils import (
     create_cluster_queue,
     create_local_queue,
     create_resource_flavor,
+    is_kueue_operator_installed,
 )
 
 LOGGER = structlog.get_logger(name=__name__)
@@ -311,7 +313,19 @@ def kueue_statefulset_framework_check(admin_client: DynamicClient) -> None:
     Notebooks are backed by StatefulSets, so the Red Hat build of Kueue operator
     must have 'StatefulSet' listed in config.integrations.frameworks for workbench
     scheduling to work. Fails the test with a clear message if misconfigured.
+
+    Skips when the Kueue operator is not installed (for example on clusters where
+    the DSC Kueue component is not deployed), so non-Kueue gates stay green; the
+    real assert runs wherever the Kueue operator is present.
     """
+    if not is_kueue_operator_installed(admin_client=admin_client):
+        pytest.skip(
+            expected_skip(
+                prefix=SKIP_EXPECTED_TEST_DEPENDENCY_FAILURE,
+                detail="Kueue operator is not installed, skipping Kueue workbench tests",
+            )
+        )
+
     kueue_cr = Kueue(
         client=admin_client,
         name="cluster",
