@@ -16,6 +16,7 @@ from tests.ai_gateway.models_as_a_service.guardrails.constants import (
     NEMO_PII_CONFIG_ID,
     OUTPUT_CHECK_NAME,
 )
+from tests.ai_gateway.models_as_a_service.guardrails.metrics import GuardrailTraffic
 from tests.ai_gateway.models_as_a_service.guardrails.utils import (
     echo_sim_container,
     guarded_maas_subscription,
@@ -524,3 +525,19 @@ def guardrails_model_url(
 ) -> str:
     """Chat completions URL of the echo simulator on the MaaS gateway."""
     return f"{maas_scheme}://{maas_host}/llm/{guardrails_echo_llmisvc.name}{OpenAIEnpoints.CHAT_COMPLETIONS}"
+
+
+@pytest.fixture
+def guardrail_traffic(
+    admin_client: DynamicClient,
+    request_session_http: requests.Session,
+    guardrails_echo_llmisvc: LLMInferenceService,
+    current_client_token: str,
+) -> GuardrailTraffic:
+    """Observe the default tenant's ExtProc and the test's echo model."""
+    return GuardrailTraffic(
+        client=admin_client,
+        session=request_session_http,
+        model=guardrails_echo_llmisvc,
+        metrics_token=current_client_token,
+    )

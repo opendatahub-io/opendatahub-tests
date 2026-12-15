@@ -30,3 +30,5 @@ CLEAN_PROMPT: str = "Please summarize the attached report briefly."
 GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS: int = 600
 
 MAAS_API_SELECTION_PATH: str = "/internal/v1/subscriptions/select"
+
+NEMO_CALLOUT_HASH_ANNOTATION = "aigateway.opendatahub.io/nemo-callouts-sha256"
