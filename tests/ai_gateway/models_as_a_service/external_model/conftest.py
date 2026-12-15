@@ -7,12 +7,12 @@ import pytest
 import requests
 import structlog
 from kubernetes.dynamic import DynamicClient
-from timeout_sampler import TimeoutExpiredError
 from ocp_resources.maas_auth_policy import MaaSAuthPolicy
 from ocp_resources.maas_model_ref import MaaSModelRef
 from ocp_resources.maas_subscription import MaaSSubscription
 from ocp_resources.namespace import Namespace
 from ocp_resources.secret import Secret
+from timeout_sampler import TimeoutExpiredError
 
 from tests.ai_gateway.models_as_a_service.external_model.utils import (
     EXTERNAL_AUTH_POLICY_NAME,
@@ -108,9 +108,7 @@ def external_model_cr(
                 namespace=maas_unprivileged_model_namespace.name,
                 timeout=EXTERNAL_MODEL_HTTPROUTE_TIMEOUT,
             )
-            LOGGER.info(
-                f"ExternalModel '{EXTERNAL_MODEL_NAME}' HTTPRoute created successfully"
-            )
+            LOGGER.info(f"ExternalModel '{EXTERNAL_MODEL_NAME}' HTTPRoute created successfully")
         except TimeoutExpiredError as e:
             # Only tolerate timeout when polling returned empty (no exceptions).
             # Re-raise if the poll function failed with exceptions (API errors, RBAC, etc.)
@@ -119,7 +117,7 @@ def external_model_cr(
             LOGGER.warning(
                 f"ExternalModel '{EXTERNAL_MODEL_NAME}' HTTPRoute not programmed after "
                 f"{EXTERNAL_MODEL_HTTPROUTE_TIMEOUT}s. Inference operator may not be "
-                f"installed or operational. Proceeding with test. {str(e)}"
+                f"installed or operational. Proceeding with test. {e!s}"
             )
 
         yield external_model
