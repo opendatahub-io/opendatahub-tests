@@ -555,6 +555,62 @@ def login_with_user_password(api_address: str, user: str, password: str | None =
     return bool(re.search(r"Login successful|Logged into", out))
 
 
+def current_kube_context() -> str:
+    """Return the active kubeconfig context name."""
+    _, out, err = run_command(command=["oc", "config", "current-context"], hide_log_command=True)
+    context = (out or "").strip()
+    if not context:
+        raise ClusterLoginError(user=(err or "current-context").strip())
+    return context
+
+
+def current_oc_user() -> str:
+    """Return the user reported by ``oc whoami``."""
+    _, out, _ = run_command(command=["oc", "whoami"], hide_log_command=True)
+    return (out or "").strip()
+
+
+def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
+    """Switch oc back to the admin context captured before a test-user login.
+
+    ``oc whoami`` prints ``kube:admin``, and ``oc login -u kube:admin`` fails with
+    ``username kube:admin is invalid for basic auth``. The admin credentials are
+    already stored on ``context_name``.
+    """
+    if current_oc_user() == expected_user:
+        LOGGER.info(f"oc is already '{expected_user}'")
+        return
+
+    _, _out, err = run_command(
+        command=["oc", "config", "use-context", context_name],
+        hide_log_command=True,
+    )
+    if err and err.lower().startswith("error"):
+        raise ClusterLoginError(user=expected_user)
+
+    actual = current_oc_user()
+    if actual != expected_user:
+        LOGGER.error(f"Restored context '{context_name}' but oc user is '{actual}', expected '{expected_user}'")
+        raise ClusterLoginError(user=expected_user)
+    LOGGER.info(f"Restored kube context '{context_name}' as '{actual}'")
+
+
+def require_oc_user(expected_user: str) -> None:
+    """Require the oc CLI to already be ``expected_user``.
+
+    Does not call ``oc login``. A basic-auth login as ``kube:admin`` is rejected
+    because that username contains ``:``.
+    """
+    actual = current_oc_user()
+    if actual == expected_user:
+        return
+    LOGGER.error(
+        f"oc user is '{actual}', expected '{expected_user}'. "
+        "Not attempting oc login; restore the admin kubeconfig context instead."
+    )
+    raise ClusterLoginError(user=expected_user)
+
+
 @cache
 def is_disconnected_cluster(client: DynamicClient) -> bool:
     """Check if the cluster is disconnected (air-gapped) based on OperatorHub disableAllDefaultSources."""

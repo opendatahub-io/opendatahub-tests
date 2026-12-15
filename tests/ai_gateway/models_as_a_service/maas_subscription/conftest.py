@@ -38,7 +38,7 @@ from utilities.image_constants import SharedImages
 from utilities.infra import (
     create_inference_token,
     create_ns,
-    login_with_user_password,
+    require_oc_user,
     s3_endpoint_secret,
 )
 from utilities.llmd_utils import create_llmisvc, create_llmisvc_from_config
@@ -776,7 +776,6 @@ def api_key_bound_to_premium_subscription(
 @pytest.fixture(scope="function")
 def deleted_sub_service_account(
     admin_client: DynamicClient,
-    maas_api_server_url: str,
     original_user: str,
 ) -> Generator[str, Any, Any]:
     """Create a dedicated SA and return its token for deleted-subscription testing."""
@@ -791,8 +790,7 @@ def deleted_sub_service_account(
     ) as sa:
         sa.wait(timeout=60)
 
-        ok = login_with_user_password(api_address=maas_api_server_url, user=original_user)
-        assert ok, f"Failed to login as original_user={original_user}"
+        require_oc_user(expected_user=original_user)
 
         yield create_inference_token(model_service_account=sa)
 
@@ -885,7 +883,6 @@ def exhausted_token_quota(
 
 @pytest.fixture(scope="class")
 def maas_wrong_group_service_account_token(
-    maas_api_server_url: str,
     original_user: str,
     admin_client: DynamicClient,
 ) -> Generator[str]:
@@ -899,8 +896,7 @@ def maas_wrong_group_service_account_token(
     ) as sa:
         sa.wait(timeout=60)
 
-        ok = login_with_user_password(api_address=maas_api_server_url, user=original_user)
-        assert ok, f"Failed to login as original_user={original_user}"
+        require_oc_user(expected_user=original_user)
 
         raw_token = create_inference_token(model_service_account=sa)
         yield raw_token
