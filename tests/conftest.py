@@ -85,6 +85,7 @@ pytest_plugins = [
     "tests.fixtures.trustyai",
     "tests.fixtures.vector_io",
     "tests.fixtures.files",
+    "tests.model_serving.power_deselect",
 ]
 
 
@@ -1464,3 +1465,4 @@ def skip_if_no_supported_accelerator_type(supported_accelerator_type: str | None
             f"Found: '{supported_accelerator_type or 'None'}'. "
             f"Expected one of: {supported_gpu_accelerators}."
         )
+
