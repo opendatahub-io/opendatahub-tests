@@ -6,9 +6,29 @@ import pytest
 from _pytest.fixtures import FixtureRequest
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.namespace import Namespace
+from ocp_resources.resource import get_client
 from ocp_resources.secret import Secret
 
-from tests.model_serving.model_server.utils import is_arm64_cluster
+from tests.model_serving.model_server.utils import is_arm64_cluster, is_power_cluster
+
+# Directories or files (relative to the repo root) that cannot run on Power (ppc64le) clusters.
+# Add an entry here to skip more tests on Power.
+POWER_UNSUPPORTED_PATHS: tuple[str, ...] = (
+    "tests/model_serving/model_runtime/openvino",
+    "tests/model_serving/model_runtime/mlserver/gpu",
+)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Config) -> None:
+    """Skip tests under ``POWER_UNSUPPORTED_PATHS`` when the cluster workers are Power (ppc64le)."""
+    unsupported_paths = [config.rootpath / relative_path for relative_path in POWER_UNSUPPORTED_PATHS]
+    matching_items = [item for item in items if any(item.path.is_relative_to(path) for path in unsupported_paths)]
+    if not matching_items or not is_power_cluster(client=get_client()):
+        return
+
+    skip_marker = pytest.mark.skip(reason="ppc64le cluster detected; test runtime is not supported on Power")
+    for item in matching_items:
+        item.add_marker(marker=skip_marker)
 
 
 @pytest.fixture(scope="session")

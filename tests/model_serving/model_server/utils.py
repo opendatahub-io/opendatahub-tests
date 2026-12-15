@@ -253,6 +253,11 @@ def is_arm64_cluster(client: DynamicClient) -> bool:
     return architecture == "arm64"
 
 
+def is_power_cluster(client: DynamicClient) -> bool:
+    """Return whether every worker node reports the ``ppc64le`` architecture."""
+    return get_worker_architecture(client=client) == "ppc64le"
+
+
 def verify_inference_response(
     inference_service: InferenceService | InferenceGraph,
     inference_config: dict[str, Any],
