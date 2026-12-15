@@ -20,6 +20,7 @@ from tests.ai_gateway.models_as_a_service.guardrails.constants import (
     GUARDRAIL_CHECK_HEADER_PREFIX,
     GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS,
     MAAS_API_SELECTION_PATH,
+    NEMO_CALLOUT_HASH_ANNOTATION,
 )
 from tests.ai_gateway.models_as_a_service.praxis.constants import (
     LEGACY_IPP_PLUGINS_CONFIGMAP_NAME_BASE,
@@ -193,7 +194,13 @@ def wait_for_ai_guardrail_bound(ai_guardrail: AIGuardrail, timeout: int = 300) -
         )
 
 
-def _guardrail_checks_compiled(admin_client: DynamicClient, check_headers: list[str]) -> bool:
+def _guardrail_checks_compiled(
+    admin_client: DynamicClient,
+    check_headers: list[str],
+    absent_headers: tuple[str, ...] = (),
+    previous_config_hash: str | None = None,
+    require_config_hash: bool = False,
+) -> bool:
     plugins_configmap = ConfigMap(
         client=admin_client,
         name=LEGACY_IPP_PLUGINS_CONFIGMAP_NAME_BASE,
@@ -202,7 +209,12 @@ def _guardrail_checks_compiled(admin_client: DynamicClient, check_headers: list[
     if not plugins_configmap.exists:
         return False
     extproc_config = (plugins_configmap.instance.data or {}).get(PRAXIS_EXTPROC_CONFIG_DATA_KEY, "")
-    if "ai_guardrails" not in extproc_config or not all(header in extproc_config for header in check_headers):
+    if (
+        not extproc_config
+        or (check_headers and "ai_guardrails" not in extproc_config)
+        or not all(header in extproc_config for header in check_headers)
+        or any(header in extproc_config for header in absent_headers)
+    ):
         return False
 
     deployment = Deployment(
@@ -213,6 +225,16 @@ def _guardrail_checks_compiled(admin_client: DynamicClient, check_headers: list[
     if not deployment.exists:
         return False
     deployment_instance = deployment.instance
+    if require_config_hash:
+        current_hash = hashlib.sha256(extproc_config.encode()).hexdigest()
+        annotations = deployment_instance.spec.template.metadata.get("annotations") or {}
+        # NeMo compilation rewrites the base ExtProc config and publishes its own rollout hash.
+        deployed_hash = annotations.get(NEMO_CALLOUT_HASH_ANNOTATION) or annotations.get(
+            "ai-gateway-controller.opendatahub.io/extproc-config-sha256"
+        )
+        if current_hash == previous_config_hash or deployed_hash != current_hash:
+            return False
+
     deployment_status = deployment_instance.status or {}
     desired_replicas = deployment_instance.spec.replicas or 0
     return (
@@ -262,6 +284,10 @@ def wait_for_guardrail_checks_compiled(
     admin_client: DynamicClient,
     check_headers: list[str],
     timeout: int = GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS,
+    *,
+    absent_headers: tuple[str, ...] = (),
+    previous_config_hash: str | None = None,
+    require_config_hash: bool = False,
 ) -> None:
     """Wait until the default tenant's Praxis ExtProc enforces the given guardrail checks.
 
@@ -272,6 +298,9 @@ def wait_for_guardrail_checks_compiled(
         admin_client: Cluster admin client.
         check_headers: Selection headers that must appear in the compiled config.
         timeout: Maximum seconds to wait.
+        absent_headers: Selection headers that must be removed from the compiled config.
+        previous_config_hash: Prior hash that must no longer be active.
+        require_config_hash: Compare the rendered config with the Deployment's pod template.
     """
     try:
         for compiled in TimeoutSampler(
@@ -280,12 +309,16 @@ def wait_for_guardrail_checks_compiled(
             func=_guardrail_checks_compiled,
             admin_client=admin_client,
             check_headers=check_headers,
+            absent_headers=absent_headers,
+            previous_config_hash=previous_config_hash,
+            require_config_hash=require_config_hash,
         ):
             if compiled:
                 return
     except TimeoutExpiredError:
         pytest.fail(
-            f"Guardrail checks {check_headers} not compiled into "
+            f"ExtProc config did not converge (required={check_headers}, absent={absent_headers}, "
+            f"previous_config_hash={previous_config_hash}) for "
             f"{MAAS_GATEWAY_NAMESPACE}/{LEGACY_IPP_PLUGINS_CONFIGMAP_NAME_BASE} with a rolled-out "
             f"{LEGACY_IPP_POST_PROCESSING_NAME_BASE} Deployment"
         )
@@ -611,6 +644,9 @@ def wait_for_guardrail_header_catalog(
     expected_headers: set[str],
     gateway_namespace: str = MAAS_GATEWAY_NAMESPACE,
     timeout: int = GUARDRAIL_ENFORCEMENT_TIMEOUT_SECONDS,
+    *,
+    exact: bool = True,
+    absent_headers: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Wait until a gateway AuthPolicy exposes exactly the expected guardrail headers.
 
@@ -620,10 +656,14 @@ def wait_for_guardrail_header_catalog(
         expected_headers: Guardrail header names that must be present.
         gateway_namespace: Namespace containing the gateway AuthPolicy.
         timeout: Maximum seconds to wait.
+        exact: Require the entire catalog to match, not only the expected headers.
+        absent_headers: Headers that must not be in the catalog.
 
     Returns:
         The current guardrail header catalog.
     """
+    expected = {header.lower() for header in expected_headers}
+    absent = {header.lower() for header in absent_headers}
     try:
         for headers in TimeoutSampler(
             wait_timeout=timeout,
@@ -633,7 +673,7 @@ def wait_for_guardrail_header_catalog(
             policy_name=policy_name,
             gateway_namespace=gateway_namespace,
         ):
-            if headers == {header.lower() for header in expected_headers}:
+            if (headers == expected if exact else expected <= headers) and headers.isdisjoint(absent):
                 return headers
     except TimeoutExpiredError:
         pass
@@ -645,5 +685,5 @@ def wait_for_guardrail_header_catalog(
     )
     pytest.fail(
         f"Timed out waiting for AuthPolicy {gateway_namespace}/{policy_name} to expose guardrail headers "
-        f"{sorted(expected_headers)}; current headers={sorted(current_headers)}"
+        f"{sorted(expected_headers)} and omit {sorted(absent)}; current headers={sorted(current_headers)}"
     )
