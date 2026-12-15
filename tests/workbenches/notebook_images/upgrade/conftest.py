@@ -11,7 +11,6 @@ from ocp_resources.notebook import Notebook
 from ocp_resources.persistent_volume_claim import PersistentVolumeClaim
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
-from pytest_testconfig import config as py_config
 
 from tests.workbenches.notebook_images.utils import (
     UPGRADE_BASELINE_CM_NAME,

@@ -7,7 +7,6 @@ from kubernetes.dynamic import DynamicClient
 from ocp_resources.pod import Pod
 from ocp_resources.resource import NamespacedResource, Resource
 from ocp_resources.service_account import ServiceAccount
-from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutExpiredError
 
 from utilities.constants import Labels
