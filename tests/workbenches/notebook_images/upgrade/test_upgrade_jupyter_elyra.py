@@ -60,7 +60,7 @@ class TestPreUpgradeJupyterElyraWorkbench:
         """Verify Elyra extensions are installed and healthy.
 
         REQUIRED: This test fails if Elyra is not found, since the
-        datascience workbench image must have Elyra pre-installed.
+        Jupyter CPU (universal) workbench image must have Elyra pre-installed.
         """
         verify_pre_upgrade_elyra_installed(
             pod=n1_jupyter_elyra_pod,

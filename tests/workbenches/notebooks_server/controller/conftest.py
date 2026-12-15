@@ -117,8 +117,8 @@ def users_persistent_volume_claim(
 
 @pytest.fixture(scope="function")
 def minimal_image(admin_client: DynamicClient) -> Generator[str]:
-    """Provides a full image name of a minimal workbench image (name:tag only, no registry prefix)."""
-    image_name = "jupyter-minimal-notebook" if py_config.get("distribution") == "upstream" else "s2i-minimal-notebook"
+    """Provides a full image name of the Jupyter CPU (universal) workbench image (name:tag only, no registry prefix)."""
+    image_name = "jupyter-universal-notebook"
     image_tag = py_config.get("workbench_image_tag")
 
     if not image_tag:
