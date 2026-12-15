@@ -12,7 +12,7 @@ from tests.ai_gateway.models_as_a_service.maas_subscription.utils import (
     poll_expected_status,
 )
 from tests.ai_gateway.models_as_a_service.utils import build_maas_headers
-from utilities.infra import create_inference_token, login_with_user_password
+from utilities.infra import create_inference_token, require_oc_user
 from utilities.resources.maa_s_auth_policy import MaaSAuthPolicy
 
 LOGGER = structlog.get_logger(name=__name__)
@@ -90,7 +90,6 @@ class TestMultipleSubscriptionsPerModel:
         self,
         request_session_http: requests.Session,
         admin_client: DynamicClient,
-        maas_api_server_url: str,
         original_user: str,
         maas_premium_group: str,
         maas_model_tinyllama_free,
@@ -104,8 +103,7 @@ class TestMultipleSubscriptionsPerModel:
         """
         service_account_name = "test-service-account"
 
-        login_ok = login_with_user_password(api_address=maas_api_server_url, user=original_user)
-        assert login_ok, f"Failed to login as original_user={original_user}"
+        require_oc_user(expected_user=original_user)
 
         applications_namespace = maas_unprivileged_model_namespace.name
         assert applications_namespace, "applications_namespace name is empty"
