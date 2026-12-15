@@ -8,7 +8,6 @@ import tarfile
 import zipfile
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -157,6 +156,23 @@ def create_ns(
                     wait_for_serverless_pods_deletion(resource=ns, admin_client=admin_client)
     else:
         namespace_kwargs["client"] = unprivileged_client
+        # A project created via ProjectRequest fails with 409 AlreadyExists when a
+        # project with the same (fixed) name is left behind by a previous, incomplete
+        # run - which is the normal state after an aborted upgrade cycle (the
+        # pre/post-upgrade stages reuse fixed names and skip teardown). Clean up the
+        # stale project so every cycle starts from a fresh namespace instead of
+        # failing. Only fixed names can hit this: randomized names never collide
+        # deliberately, and callers that want to reuse a pre-existing namespace
+        # (e.g. maas_unprivileged_model_namespace) check `exists` before calling.
+        if not randomize_name:
+            existing_ns = Namespace(client=admin_client, name=name)
+            if existing_ns.exists:
+                LOGGER.warning(
+                    f"Namespace/Project {name} already exists (stale state from a previous run), "
+                    "deleting it before creating a fresh one"
+                )
+                if not existing_ns.clean_up(wait=True, timeout=delete_timeout):
+                    raise RuntimeError(f"Failed to delete stale namespace {name}")
         project = ProjectRequest(**namespace_kwargs).deploy()
         if _labels := namespace_kwargs.get("label", {}):
             # To patch the namespace, admin client is required
@@ -270,42 +286,6 @@ def wait_for_deployment_rollout(
             f"Deployment {deployment.name} rollout did not finish within {timeout}s "
             f"(min_replicas={min_replicas}, last desired={last_desired}). Last status: {last_status}"
         ) from err
-
-
-TRUSTYAI_OPERATOR_RESTART_ANNOTATION = "trustyai.opendatahub.io/restartedAt"
-
-
-def restart_trustyai_operator(trustyai_operator_deployment: Deployment, timeout: int = Timeout.TIMEOUT_5MIN) -> None:
-    """Force a TrustyAI operator rolling restart without scaling to zero.
-
-    Patches a pod-template annotation to bump the Deployment generation, then
-    waits for rollout completion with at least one desired replica. Scaling to
-    0 races with the platform TrustyAI reconciler: MergeDeployments preserves
-    live replicas when ``opendatahub.io/managed`` is unset, so a force-owned
-    SSA apply can permanently lock Managed TrustyAI at ``replicas:0``.
-
-    Args:
-        trustyai_operator_deployment: TrustyAI operator controller Deployment.
-        timeout: Maximum wait time for the rollout to complete.
-    """
-    restarted_at = datetime.now(tz=UTC).strftime(format="%Y-%m-%dT%H:%M:%SZ")
-    template_meta = trustyai_operator_deployment.instance.spec.template.metadata
-    annotations = dict(getattr(template_meta, "annotations", None) or {})
-    annotations[TRUSTYAI_OPERATOR_RESTART_ANNOTATION] = restarted_at
-    ResourceEditor(
-        patches={
-            trustyai_operator_deployment: {
-                "spec": {
-                    "template": {
-                        "metadata": {
-                            "annotations": annotations,
-                        }
-                    }
-                }
-            }
-        }
-    ).update()
-    wait_for_deployment_rollout(deployment=trustyai_operator_deployment, timeout=timeout, min_replicas=1)
 
 
 def wait_for_inference_deployment_replicas(

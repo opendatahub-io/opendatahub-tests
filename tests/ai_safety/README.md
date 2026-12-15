@@ -15,13 +15,6 @@ ai_safety/
 │   ├── test_evalhub_health.py           # Health endpoint validation
 │   └── utils.py
 │
-├── lm_eval/                             # Language Model Evaluation tests
-│   ├── conftest.py                      # LMEvalJob fixtures (HF, local, vLLM, S3, OCI)
-│   ├── constants.py                     # Task definitions (UNITXT, LLMAAJ)
-│   ├── data/                            # Test data files
-│   ├── test_lm_eval.py                  # HuggingFace, offline, vLLM, S3 tests
-│   └── utils.py
-│
 ├── nemo_guardrails/                     # NeMo Guardrails tests
 │   ├── conftest.py                      # NeMo CR, ConfigMap, Secret fixtures
 │   ├── constants.py                     # Test data, entity types, policies
@@ -67,7 +60,6 @@ ai_safety/
 ### Current Test Suites
 
 - **`evalhub/`** - EvalHub service health endpoint validation via kube-rbac-proxy
-- **`lm_eval/`** - Language Model Evaluation tests covering HuggingFace models, local/offline tasks, vLLM integration, S3 storage, and OCI registry artifacts
 - **`nemo_guardrails/`** - NeMo Guardrails tests for LLM-as-a-judge (self-check policies), Presidio PII detection (email, SSN, credit card, person names), multi-server deployments, multi-configuration servers, authentication (kube-rbac-proxy), and secret mounting for API tokens
 - **`trustyai_module/`** - TrustyAI modular operator tier1 health: module CRD, module operator Deployment, singleton `default-trustyai` Ready condition, workload operator Deployment, and DSC/platform ConfigMaps
 - **`trustyai_operator/`** - TrustyAI operator container image validation (SHA256 digests, CSV relatedImages)
@@ -103,9 +95,6 @@ uv run pytest tests/ai_safety/trustyai_service/
 
 # Run NeMo Guardrails tests
 uv run pytest tests/ai_safety/nemo_guardrails/
-
-# Run LM Eval tests
-uv run pytest tests/ai_safety/lm_eval/
 
 # Run EvalHub tests
 uv run pytest tests/ai_safety/evalhub/

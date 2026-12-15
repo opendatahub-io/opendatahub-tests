@@ -12,6 +12,7 @@ from typing import Any
 
 import structlog
 from kubernetes.dynamic import DynamicClient
+from ocp_resources.config_map import ConfigMap
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.pod import Pod
 from ocp_resources.serving_runtime import ServingRuntime
@@ -33,6 +34,36 @@ STATIC_PROFILE_ENV_VARS: list[str] = [
     "MLSERVER_MODELS_DIR",
     "MLSERVER_PARALLEL_WORKERS",
 ]
+
+
+def load_baseline_from_configmap(
+    client: DynamicClient,
+    namespace: str,
+    cm_name: str = "upgrade-test-baseline",
+) -> dict[str, Any]:
+    """Load the pre-upgrade baselines saved in a namespace's ConfigMap.
+
+    Args:
+        client: Kubernetes client with admin privileges.
+        namespace: Namespace where pre-upgrade saved the ConfigMap.
+        cm_name: Name of the baseline ConfigMap.
+
+    Returns:
+        The saved baselines, keyed by name.
+
+    Raises:
+        AssertionError: If the ConfigMap or its baseline data is missing.
+    """
+    cm = ConfigMap(client=client, name=cm_name, namespace=namespace)
+    if not cm.exists:
+        raise AssertionError(
+            f"Baseline ConfigMap '{cm_name}' not found in namespace '{namespace}'. "
+            "Ensure pre-upgrade tests ran successfully."
+        )
+    raw = (cm.instance.data or {}).get("baseline")
+    if not raw:
+        raise AssertionError(f"Baseline ConfigMap '{cm_name}' has no 'baseline' key in data.")
+    return json.loads(raw)
 
 
 def append_env_to_serving_runtime(

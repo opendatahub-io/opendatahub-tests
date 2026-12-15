@@ -18,14 +18,6 @@ class AiSafetyImages:
         "quay.io/trustyai_testing/lmeval-assets-flan-t5-base"
         "@sha256:f7326d5b4069e9aa0b12ab77b1e8aa8dd25dd0bffd77b08fcc84988ea8869f7f"
     )
-    ARC_EASY_DATASET: str = (
-        "quay.io/trustyai_testing/lmeval-assets-arc-easy"
-        "@sha256:1558997a838f2ac8ecd887b4f77485d810e5120b9f2700ecb71627e37c6d3a1b"
-    )
-    NEWSGROUPS_DATASET: str = (
-        "quay.io/trustyai_testing/lmeval-assets-20newsgroups"
-        "@sha256:106023a7ee0c93afad5d27ae50130809ccc232298b903c8b12ea452e9faafce2"
-    )
     NEMO_GUARDRAILS: str = "quay.io/opendatahub/odh-trustyai-nemo-guardrails-server:odh-incubation-linux-x86-64"
     GAUSSIAN_CREDIT_MODEL: str = (
         "oci://quay.io/trustyai_testing/gaussian-credit-model-modelcar"

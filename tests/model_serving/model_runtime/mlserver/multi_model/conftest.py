@@ -39,15 +39,13 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     append_env_to_serving_runtime,
+    load_baseline_from_configmap,
     record_pod_image,
     record_static_profile_env,
     stage_s3_to_pvc,
 )
 from tests.model_serving.model_runtime.vllm.utils import kserve_s3_endpoint_secret
-from tests.model_serving.model_server.upgrade.utils import (
-    load_baseline_from_configmap,
-    save_baseline_to_configmap,
-)
+from tests.model_serving.model_server.upgrade.utils import save_baseline_to_configmap
 from utilities.constants import (
     KServeDeploymentType,
     Labels,
