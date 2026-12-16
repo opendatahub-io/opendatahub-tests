@@ -6,6 +6,7 @@ from tests.model_serving.model_server.llmd.api_compat import OpenAICompatibility
 from tests.model_serving.model_server.llmd.constants import SOAK_TEST_DURATION
 from tests.model_serving.model_server.llmd.llmd_configs import (
     PrecisePrefixCacheProducerConfig,
+    PrecisePrefixCacheProducerSpyreConfig,
     PrecisePrefixCacheScorerConfig,
 )
 from tests.model_serving.model_server.llmd.utils import (
@@ -38,10 +39,11 @@ pytestmark = [pytest.mark.llmd_gpu]
     [
         pytest.param({"name": NAMESPACE}, PrecisePrefixCacheScorerConfig, id="scorer"),
         pytest.param({"name": NAMESPACE}, PrecisePrefixCacheProducerConfig, id="producer"),
+        # Skips unless the cluster has Spyre nodes (opt-in via supported_accelerators).
+        pytest.param({"name": NAMESPACE}, PrecisePrefixCacheProducerSpyreConfig, id="producer-spyre"),
     ],
     indirect=True,
 )
-@pytest.mark.usefixtures("valid_aws_config")
 class TestSingleNodePrecisePrefixCache:
     """Deploy TinyLlama on GPU with 2 replicas and precise prefix cache routing,
     then verify cache hits via Prometheus metrics.
@@ -95,10 +97,11 @@ class TestSingleNodePrecisePrefixCache:
 
         successful = send_prefix_cache_requests(
             llmisvc=llmisvc,
-            prompt=PREFIX_CACHE_PROMPT,
-            token=llmisvc_token,
+            prompt=config.prefix_cache_prompt or PREFIX_CACHE_PROMPT,
+            token=llmisvc_token if config.enable_auth else None,
             count=NUM_REQUESTS,
             delay_after_first_request=15,
+            insecure=config.insecure_tls,
         )
 
         assert_prefix_cache_routing(
@@ -106,7 +109,8 @@ class TestSingleNodePrecisePrefixCache:
             llmisvc=llmisvc,
             pods=inferencepool_pods,
             expected_requests=successful,
-            block_size=request.node.callspec.params["llmisvc"].block_size,
+            block_size=config.block_size,
+            verify_cache_hits=config.verify_cache_hits,
         )
         assert_scheduler_routing(router_pod=router_pod, min_decisions=successful)
 

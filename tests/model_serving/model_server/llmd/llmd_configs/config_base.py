@@ -24,6 +24,10 @@ from utilities.resources.llm_inference_service import LLMInferenceService
 
 LOGGER = structlog.get_logger(name=__name__)
 
+# Spyre LLMInferenceServiceConfig CRs share accelerator/topology annotations across architectures,
+# so the CR is chosen by its name suffix. Keys are kubernetes.io/arch values.
+SPYRE_CR_ARCH_SUFFIX = {"amd64": "x86", "ppc64le": "ppc64le", "s390x": "s390x"}
+
 
 class LLMISvcConfig:
     """Base configuration for an LLMInferenceService resource.
@@ -302,6 +306,14 @@ class GpuConfig(LLMISvcConfig):
     # Fast image subclasses set this to True.
     optional_base_refs = False
 
+    # When True, the llmisvc fixture validates AWS credentials before deploying (S3-backed configs).
+    validate_aws_config = False
+
+    # Prefix-cache test knobs; accelerator-specific configs override them (e.g. Spyre).
+    verify_cache_hits = True
+    insecure_tls = False
+    prefix_cache_prompt = None
+
     # Resolved by _select_base_refs at build time; set explicitly to skip discovery.
     base_refs = None
 
@@ -446,25 +458,33 @@ class GpuConfig(LLMISvcConfig):
             ``[{"name": cr_name}]`` if a CR is selected, or ``[]`` for default CUDA.
         """
         is_nvidia = accelerator == Labels.Nvidia.NVIDIA_COM_GPU
+        name_regex = cls.accelerator_config_name_regex
 
         if is_nvidia and not cls.optional_base_refs:
             log_base_refs_selection(
                 accelerator=accelerator,
                 topology=cls.supported_topology,
-                name_regex=cls.accelerator_config_name_regex,
+                name_regex=name_regex,
             )
             return []
+
+        if accelerator == Labels.Spyre.SPYRE_COM_GPU:
+            architecture = get_worker_architecture(client=client)
+            suffix = SPYRE_CR_ARCH_SUFFIX.get(architecture)
+            if suffix is None:
+                skip_test(reason=f"No Spyre LLMInferenceServiceConfig for worker architecture {architecture!r}")
+            name_regex = rf"(?=.*ibm-spyre-{suffix}$){name_regex}"
 
         result = find_matching_llminferenceserviceconfig(
             client=client,
             accelerator=accelerator,
             topology=cls.supported_topology,
-            name_regex=cls.accelerator_config_name_regex,
+            name_regex=name_regex,
         )
         log_base_refs_selection(
             accelerator=accelerator,
             topology=cls.supported_topology,
-            name_regex=cls.accelerator_config_name_regex,
+            name_regex=name_regex,
             result=result,
         )
 
@@ -473,7 +493,7 @@ class GpuConfig(LLMISvcConfig):
 
         if cls.optional_base_refs:
             reason = (
-                f"No LLMInferenceServiceConfig CR matching '{cls.accelerator_config_name_regex}'\n"
+                f"No LLMInferenceServiceConfig CR matching '{name_regex}'\n"
                 f"  accelerator='{accelerator}' topology='{cls.supported_topology}'\n"
                 f"  optional_base_refs=True — skipping. See logs above for details."
             )

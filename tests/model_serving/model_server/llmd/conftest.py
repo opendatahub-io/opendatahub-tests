@@ -14,7 +14,6 @@ from ocp_resources.data_science_cluster import DataScienceCluster
 from ocp_resources.deployment import Deployment
 from ocp_resources.gateway import Gateway
 from ocp_resources.namespace import Namespace
-from ocp_resources.node import Node
 from ocp_resources.resource import Resource
 from ocp_resources.role import Role
 from ocp_resources.role_binding import RoleBinding
@@ -40,6 +39,7 @@ from tests.model_serving.model_server.llmd.utils import (
 from tests.model_serving.model_server.utils import (
     create_oci_connection_secret,
     create_uri_connection_secret,
+    get_worker_architecture,
 )
 from utilities.constants import ModelStorage
 from utilities.infra import create_inference_token, s3_endpoint_secret, update_configmap_data
@@ -109,7 +109,7 @@ def llmd_health_check(
         return
 
     # RHCL (Kuadrant) and LWS are not available on ppc64le, so their checks are skipped there.
-    skip_rhcl_and_lws = _is_ppc64le_cluster(admin_client=admin_client)
+    skip_rhcl_and_lws = get_worker_architecture(client=admin_client) == "ppc64le"
     if skip_rhcl_and_lws:
         LOGGER.info("ppc64le cluster detected, skipping RHCL (DSC dependencies, Kuadrant) and LWS health checks")
 
@@ -127,18 +127,6 @@ def llmd_health_check(
     else:
         LOGGER.error(report)
         pytest.xfail(report)
-
-
-def _is_ppc64le_cluster(admin_client: DynamicClient) -> bool:
-    """Return True if any cluster node reports the ppc64le architecture.
-
-    Args:
-        admin_client: Kubernetes dynamic client with cluster-admin privileges.
-
-    Returns:
-        True if at least one node has ``status.nodeInfo.architecture == "ppc64le"``.
-    """
-    return any(node.instance.status.nodeInfo.architecture == "ppc64le" for node in Node.get(client=admin_client))
 
 
 def _check_llmd_dsc_dependencies(dsc_resource: Resource) -> list[HealthCheckResult]:
@@ -386,6 +374,10 @@ def llmisvc(
     fixture-resolved connection Secret name.
     """
     config_cls = bind_connection_overrides(request=request, config_cls=request.param.build(client=admin_client))
+    if getattr(request.param, "validate_aws_config", False):
+        # Fail fast on missing/expired AWS credentials for S3-backed configs only.
+        # Runs after build() so unsupported-accelerator skips are not turned into errors.
+        request.getfixturevalue(argname="valid_aws_config")
     namespace = unprivileged_model_namespace.name
 
     service_account = None

@@ -1,11 +1,12 @@
 """Precise prefix cache configuration for single-node LLMInferenceService."""
 
 import json
+import os
 import textwrap
 
 import yaml
 
-from .config_models import TinyLlamaHfGpuConfig, TinyLlamaOciGpuConfig
+from .config_models import GraniteHfSpyreConfig, TinyLlamaHfGpuConfig, TinyLlamaOciGpuConfig
 
 
 class PrecisePrefixCacheScorerConfig(TinyLlamaHfGpuConfig):
@@ -29,6 +30,7 @@ class PrecisePrefixCacheScorerConfig(TinyLlamaHfGpuConfig):
     hash_algo = "sha256_cbor"
     hash_seed = "42"
     enable_auth = True
+    validate_aws_config = True
     wait_timeout = 720
 
     @classmethod
@@ -178,6 +180,7 @@ class PrecisePrefixCacheProducerConfig(TinyLlamaOciGpuConfig):
     hash_algo = "sha256_cbor"
     hash_seed = "42"
     enable_auth = True
+    validate_aws_config = True
     wait_timeout = 720
 
     @classmethod
@@ -308,3 +311,62 @@ class PrecisePrefixCacheProducerConfig(TinyLlamaOciGpuConfig):
             "route": {},
             "gateway": {},
         }
+
+
+class PrecisePrefixCacheProducerSpyreConfig(GraniteHfSpyreConfig, PrecisePrefixCacheProducerConfig):
+    """precise-prefix-cache-producer plugin on IBM Spyre — Granite 3.3 8B via HuggingFace, 2 replicas.
+
+    Model, storage, accelerator and resources come from GraniteHfSpyreConfig; the scheduler
+    EndpointPickerConfig and cache parameters come from PrecisePrefixCacheProducerConfig. Auth is off
+    because RHCL/Kuadrant is not available on ppc64le clusters.
+    """
+
+    enable_auth = False
+    name = "llmisvc-precise-prefix-producer-spyre"
+    # The tokenizer is resolved from HuggingFace by model id, so the served model name is the HF id.
+    model_name = "ibm-granite/granite-3.3-8b-instruct"
+    # Each replica takes 1 Spyre card; replicas may land on different nodes.
+    min_gpus_per_node = 1
+    min_total_gpus = 2
+    # vllm-spyre never increments prefix_cache_hits_total, so only routing is verifiable.
+    verify_cache_hits = False
+
+    # The tokenizer preset image (vllm-cpu-rhel9) has no ppc64le build; set this to a ppc64le CPU vLLM image.
+    tokenizer_image = os.environ.get("LLMD_SPYRE_TOKENIZER_IMAGE") or None
+
+    @classmethod
+    def router_config(cls) -> dict:
+        """Producer router config; overrides the tokenizer (a CPU vLLM render server) image when configured."""
+        router = super().router_config()
+        if cls.tokenizer_image:
+            router.setdefault("scheduler", {})["tokenizer"] = {
+                "template": {"containers": [{"name": "main", "image": cls.tokenizer_image}]}
+            }
+        return router
+
+    @classmethod
+    def container_env(cls) -> list[dict]:
+        kv_events_config = {
+            "enable_kv_cache_events": True,
+            "publisher": "zmq",
+            "endpoint": "tcp://*:5557",
+            "topic": "kv@$(POD_IP):8000@$(MODEL_NAME)",
+        }
+        return [
+            {
+                "name": "POD_IP",
+                "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "status.podIP"}},
+            },
+            {"name": "MODEL_NAME", "value": cls.model_name},
+            {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+            {"name": "PYTHONHASHSEED", "value": cls.hash_seed},
+            {
+                "name": "VLLM_ADDITIONAL_ARGS",
+                "value": (
+                    f"{cls.vllm_args} --enable-prefix-caching "
+                    f"--prefix-caching-hash-algo {cls.hash_algo} "
+                    f"--block-size {cls.block_size} "
+                    f"--kv-events-config '{json.dumps(kv_events_config)}'"
+                ),
+            },
+        ]

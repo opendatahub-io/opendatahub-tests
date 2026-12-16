@@ -2,13 +2,14 @@
 
 import yaml
 
-from .config_models import TinyLlamaS3GpuConfig
+from .config_models import GraniteHfSpyreConfig, TinyLlamaS3GpuConfig
 
 
 class EstimatedPrefixCacheConfig(TinyLlamaS3GpuConfig):
     """Single-node estimated prefix cache — TinyLlama via S3, 2 GPU replicas."""
 
     enable_auth = True
+    validate_aws_config = True
     name = "llmisvc-estimated-prefix"
     replicas = 2
     min_gpus_per_node = 2
@@ -97,3 +98,54 @@ class EstimatedPrefixCacheConfig(TinyLlamaS3GpuConfig):
             "route": {},
             "gateway": {},
         }
+
+
+class EstimatedPrefixCacheSpyreConfig(GraniteHfSpyreConfig, EstimatedPrefixCacheConfig):
+    """Single-node estimated prefix cache on IBM Spyre — Granite 3.3 8B via HuggingFace, 2 replicas.
+
+    Model, storage, accelerator and resources come from GraniteHfSpyreConfig; the scheduler
+    EndpointPickerConfig and cache parameters come from EstimatedPrefixCacheConfig. Auth is off
+    because RHCL/Kuadrant is not available on ppc64le clusters.
+    """
+
+    enable_auth = False
+    name = "llmisvc-estimated-prefix-spyre"
+    # Each replica takes 1 Spyre card; replicas may land on different nodes.
+    min_gpus_per_node = 1
+    min_total_gpus = 2
+    # vllm-spyre recomputes prompts even when the block manager finds cached blocks
+    # ("0 reusable blocks in cache") and never increments prefix_cache_hits_total, so only routing is verifiable.
+    verify_cache_hits = False
+
+    @classmethod
+    def _scheduler_config(cls):
+        """Add the explicit profile handler and picker plugins required by the Spyre scheduler."""
+        config = super()._scheduler_config()
+        config["plugins"] = [{"type": "single-profile-handler"}, *config["plugins"], {"type": "max-score-picker"}]
+        config["schedulingProfiles"][0]["plugins"].append({"pluginRef": "max-score-picker"})
+        return config
+
+    @classmethod
+    def router_config(cls):
+        router = super().router_config()
+        router["scheduler"]["template"]["containers"][0]["ports"] = [
+            {"name": "grpc", "containerPort": 9002, "protocol": "TCP"},
+            {"name": "grpc-health", "containerPort": 9003, "protocol": "TCP"},
+            {"name": "metrics", "containerPort": 9090, "protocol": "TCP"},
+        ]
+        return router
+
+    @classmethod
+    def container_env(cls):
+        return [
+            {"name": "MODEL_NAME", "value": cls.model_name},
+            {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+            {"name": "PYTHONHASHSEED", "value": cls.hash_seed},
+            {
+                "name": "VLLM_ADDITIONAL_ARGS",
+                "value": (
+                    f"{cls.vllm_args} --enable-prefix-caching "
+                    f"--prefix-caching-hash-algo {cls.hash_algo} --block-size {cls.block_size}"
+                ),
+            },
+        ]

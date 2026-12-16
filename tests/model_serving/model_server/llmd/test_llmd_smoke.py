@@ -23,32 +23,15 @@ class TestLLMDSmoke:
 
     @pytest.mark.parametrize(
         "unprivileged_model_namespace, llmisvc",
-        [pytest.param({"name": NAMESPACE}, TinyLlamaOciConfig, id="smoke")],
+        [
+            pytest.param({"name": NAMESPACE}, TinyLlamaOciConfig, id="smoke"),
+            # Skips unless the cluster has Spyre nodes (opt-in via supported_accelerators).
+            pytest.param({"name": NAMESPACE}, GraniteHfSpyreConfig, id="smoke-spyre"),
+        ],
         indirect=True,
     )
     def test_llmd_smoke(self, llmisvc: LLMInferenceService):
         """Test steps:
-
-        1. Send a chat completion request to /v1/chat/completions.
-        2. Assert the response status is 200.
-        3. Assert the completion text contains the expected answer.
-        """
-        prompt = "What is the capital of Italy?"
-        expected = "rome"
-
-        status, body = send_chat_completions(llmisvc=llmisvc, prompt=prompt)
-        assert status == 200, f"Expected 200, got {status}: {body}"
-        completion = parse_completion_text(response_body=body)
-        assert expected in completion.lower(), f"Expected '{expected}' in response, got: {completion}"
-
-    @pytest.mark.llmd_spyreppc64le_gpu
-    @pytest.mark.parametrize(
-        "unprivileged_model_namespace, llmisvc",
-        [pytest.param({"name": NAMESPACE}, GraniteHfSpyreConfig, id="smoke-spyre")],
-        indirect=True,
-    )
-    def test_llmd_smoke_spyre(self, llmisvc: LLMInferenceService):
-        """Test steps (IBM Spyre on ppc64le, Granite 3.3 8B Instruct from HuggingFace):
 
         1. Send a chat completion request to /v1/chat/completions.
         2. Assert the response status is 200.
