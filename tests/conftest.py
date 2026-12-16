@@ -85,6 +85,7 @@ pytest_plugins = [
     "tests.fixtures.trustyai",
     "tests.fixtures.vector_io",
     "tests.fixtures.files",
+    "tests.model_serving.power_skip",
 ]
 
 
