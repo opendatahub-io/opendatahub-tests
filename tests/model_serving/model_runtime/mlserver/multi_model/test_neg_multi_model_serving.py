@@ -316,10 +316,12 @@ class TestHealthProbesDegraded:
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
-                # Read the terminated attempt's logs: a restart after the
-                # CrashLoopBackOff observation would otherwise read the new
-                # running attempt, which has not emitted the load error yet.
-                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=True)
+                # In CrashLoopBackOff the current attempt has not started, so
+                # previous=True reads the last terminated attempt. In a
+                # terminated/Error state the current attempt's logs are the
+                # terminated ones; read them directly.
+                is_crashloop = container_state["waiting_reason"] == "CrashLoopBackOff"
+                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=is_crashloop)
             except (ExecOnPodError, ApiException) as exc:
                 pytest.fail(f"Could not read logs from crash-looping pod: {exc}")
             error_lines = [
@@ -335,6 +337,12 @@ class TestHealthProbesDegraded:
                 "whole multi-model pod (InvalidModelURI), so the one-failed-model isolation "
                 "contract cannot hold on the shipped runtime"
             )
+
+        if not container_state.get("settled", False):
+            # The container was running at timeout but the sustained window
+            # did not complete. Requests against an unsettled startup can
+            # fail intermittently, so fail explicitly instead.
+            pytest.fail(f"Container did not settle within the wait budget: {container_state}")
 
         # Wait for model loading to settle — expect 9 valid models
         try:
@@ -776,10 +784,12 @@ class TestMissingArtifacts:
                 container_state["restart_count"] > 0 and container_state["terminated_reason"] == "Error"
             ), f"Container is neither serving nor crash-looping: {container_state}"
             try:
-                # Read the terminated attempt's logs: a restart after the
-                # CrashLoopBackOff observation would otherwise read the new
-                # running attempt, which has not emitted the load error yet.
-                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=True)
+                # In CrashLoopBackOff the current attempt has not started, so
+                # previous=True reads the last terminated attempt. In a
+                # terminated/Error state the current attempt's logs are the
+                # terminated ones; read them directly.
+                is_crashloop = container_state["waiting_reason"] == "CrashLoopBackOff"
+                raw_logs = pod.log(tail_lines=200, container=KSERVE_CONTAINER, previous=is_crashloop)
             except (ExecOnPodError, ApiException) as exc:
                 pytest.fail(f"Could not read logs from crash-looping pod: {exc}")
             error_lines = [
@@ -797,6 +807,9 @@ class TestMissingArtifacts:
                 "whole multi-model pod (InvalidModelURI), so the missing-artifact isolation "
                 "contract cannot hold on the shipped runtime"
             )
+
+        if not container_state.get("settled", False):
+            pytest.fail(f"Container did not settle within the wait budget: {container_state}")
 
         # Wait for valid models to load before asserting
         try:

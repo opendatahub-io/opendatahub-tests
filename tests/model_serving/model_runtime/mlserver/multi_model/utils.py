@@ -169,9 +169,11 @@ def wait_for_isvc_container(
     Returns:
         Tuple of (pod, state). ``pod`` is None when no pod was seen.
         ``state`` has keys running, ready, restart_count, waiting_reason,
-        terminated_reason and container_observed; ``container_observed`` is
-        False when the named container never appeared in the pod status,
-        which distinguishes an infrastructure wait from a settled state.
+        terminated_reason, container_observed and settled. ``settled`` is
+        True only when the sustained running window completed or
+        CrashLoopBackOff was observed; a running container at timeout has
+        ``settled=False``, so callers can distinguish a settled serving
+        state from an unsettled startup that ran out of budget.
     """
     state: dict[str, Any] = {
         "running": False,
@@ -180,6 +182,7 @@ def wait_for_isvc_container(
         "waiting_reason": None,
         "terminated_reason": None,
         "container_observed": False,
+        "settled": False,
     }
     pod: Pod | None = None
     consecutive_running = 0
@@ -218,6 +221,7 @@ def wait_for_isvc_container(
                     "waiting_reason": waiting.get("reason"),
                     "terminated_reason": None if running else terminated.get("reason"),
                     "container_observed": True,
+                    "settled": False,
                 }
                 # A replacement pod or a container restart starts its own
                 # window; the earlier streak did not come from this attempt.
@@ -226,6 +230,7 @@ def wait_for_isvc_container(
                 last_restart_count = restart_count
                 consecutive_running = consecutive_running + 1 if running else 0
                 if consecutive_running >= sustained_samples or state["waiting_reason"] == "CrashLoopBackOff":
+                    state["settled"] = True
                     break
             else:
                 # The named container is not on this pod (new pod mid
@@ -238,6 +243,7 @@ def wait_for_isvc_container(
                     "waiting_reason": None,
                     "terminated_reason": None,
                     "container_observed": False,
+                    "settled": False,
                 }
                 consecutive_running = 0
         else:
