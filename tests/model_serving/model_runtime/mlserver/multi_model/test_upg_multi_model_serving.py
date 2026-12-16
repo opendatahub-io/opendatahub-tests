@@ -177,6 +177,7 @@ class TestServingRuntimeUpgrade:
         admin_client: DynamicClient,
         model_namespace: Namespace,
         upgrade_inference_service: InferenceService,
+        upgrade_deployment_snapshot: dict[str, Any] | None,
     ) -> None:
         """Verify InferenceService readiness and model inference post-upgrade.
 
@@ -191,6 +192,15 @@ class TestServingRuntimeUpgrade:
             is environment-specific and not available to the test framework.
         """
         isvc = upgrade_inference_service
+        # The pre-upgrade deployment snapshot is recorded (not asserted):
+        # the expected target image is environment-specific. Logging it
+        # here makes the fixture a named contract for future assertions.
+        if upgrade_deployment_snapshot is not None:
+            LOGGER.info(
+                "Pre-upgrade deployment snapshot",
+                image=upgrade_deployment_snapshot.get("image_info", {}).get("image", ""),
+                pod=upgrade_deployment_snapshot.get("pod_name", ""),
+            )
 
         # Check ISVC Ready condition
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
