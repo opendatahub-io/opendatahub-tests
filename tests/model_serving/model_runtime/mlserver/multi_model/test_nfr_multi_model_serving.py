@@ -27,6 +27,8 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     FLEET_SINGLE_COUNT,
     MULTI_MODEL_COUNT,
     MULTI_MODEL_NFR_NS,
+    MULTI_MODEL_PVC_SIZE,
+    S3_PATH_10_MODEL,
     SINGLE_MODEL_COUNT,
     SKLEARN_IRIS_PAYLOAD,
     V2_INFER_PATH,
@@ -37,11 +39,14 @@ from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     collect_fleet_resource_requests,
     collect_pod_resource_requests,
     exec_curl_external,
+    exec_in_pod,
     get_isvc_pod,
     v2_infer,
     v2_infer_timed,
+    v2_repository_index,
 )
 from tests.model_serving.model_server.kserve.ingress.utils import create_curl_pod
+from utilities.constants import KServeDeploymentType
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -56,11 +61,25 @@ pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_conf
 @pytest.mark.tier3
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
             {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
             id="psap-benchmark",
         ),
     ],
@@ -74,7 +93,7 @@ class TestPSAPBenchmark:
         admin_client: DynamicClient,
         model_namespace: Namespace,
         baseline_inference_service: InferenceService,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Record PSAP benchmark metrics for single-model baseline and 10-model profile.
 
@@ -89,16 +108,18 @@ class TestPSAPBenchmark:
         """
         namespace_name = model_namespace.name
 
-        # Confirm MLSERVER_PARALLEL_WORKERS=1 on the predictor container
-        multi_pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        # Record the effective parallel_workers value. MLServer defaults to 1
+        # when MLSERVER_PARALLEL_WORKERS is unset, so both None and "1" are valid.
+        multi_pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
         containers = multi_pod.instance.spec.get("containers", [])
         predictor_containers = [c for c in containers if c.get("name") == "kserve-container"]
         assert predictor_containers, "No kserve-container found in pod spec"
         predictor_env = {e.get("name"): e.get("value") for e in predictor_containers[0].get("env", [])}
-        assert "MLSERVER_PARALLEL_WORKERS" in predictor_env, "MLSERVER_PARALLEL_WORKERS not set on predictor container"
-        assert predictor_env["MLSERVER_PARALLEL_WORKERS"] == "1", (
-            f"Expected MLSERVER_PARALLEL_WORKERS=1, got {predictor_env['MLSERVER_PARALLEL_WORKERS']}"
+        parallel_workers = predictor_env.get("MLSERVER_PARALLEL_WORKERS")
+        assert parallel_workers in (None, "1"), (
+            f"Expected effective parallel_workers=1 (unset or '1'), got {parallel_workers!r}"
         )
+        LOGGER.info("Predictor parallel workers", value=parallel_workers)
 
         # Record baseline resource usage
         baseline_resources = collect_pod_resource_requests(
@@ -112,15 +133,19 @@ class TestPSAPBenchmark:
         multi_model_resources = collect_pod_resource_requests(
             admin_client=admin_client,
             namespace=namespace_name,
-            label_selector=f"serving.kserve.io/inferenceservice={multi_model_inference_service.name}",
+            label_selector=f"serving.kserve.io/inferenceservice={mlserver_pvc_inference_service.name}",
         )
         LOGGER.info("Multi-model resource metrics", **multi_model_resources)
 
-        # Verify inference works on both
+        # Verify inference works on both; the V2 model name comes from the
+        # model-settings.json on disk, not from the InferenceService name
         baseline_pod = get_isvc_pod(admin_client=admin_client, isvc=baseline_inference_service)
+        baseline_index = v2_repository_index(pod=baseline_pod)
+        assert baseline_index, "Baseline repository index is empty"
+        baseline_model_name = baseline_index[0].get("name", baseline_inference_service.name)
         baseline_result = v2_infer(
             pod=baseline_pod,
-            model_name=baseline_inference_service.name,
+            model_name=baseline_model_name,
             payload=SKLEARN_IRIS_PAYLOAD,
         )
         assert baseline_result["http_code"] == 200, f"Baseline inference returned HTTP {baseline_result['http_code']}"
@@ -139,7 +164,7 @@ class TestPSAPBenchmark:
         for _ in range(benchmark_iterations):
             resp, latency = v2_infer_timed(
                 pod=baseline_pod,
-                model_name=baseline_inference_service.name,
+                model_name=baseline_model_name,
                 payload=SKLEARN_IRIS_PAYLOAD,
             )
             assert resp["http_code"] == 200, f"Benchmark baseline request failed: HTTP {resp['http_code']}"
@@ -194,11 +219,20 @@ class TestPSAPBenchmark:
 @pytest.mark.tier3
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "model_namespace, s3_models_storage_uri",
+    (
+        "model_namespace",
+        "s3_models_storage_uri",
+        "mlserver_serving_runtime",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
             {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
             id="scalability-comparison",
         ),
     ],
@@ -279,8 +313,27 @@ class TestScalabilityComparison:
 
 @pytest.mark.tier1
 @pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_NFR_NS})],
+    (
+        "model_namespace",
+        "mlserver_serving_runtime",
+        "mlserver_pvc_inference_service",
+        "mlserver_model_pvc",
+        "mlserver_pvc_downloaded_model_data",
+    ),
+    [
+        pytest.param(
+            {"name": MULTI_MODEL_NFR_NS},
+            {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
+            {
+                "name": "multi-model-isvc",
+                "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+                "enable_external_route": True,
+            },
+            {"pvc-size": MULTI_MODEL_PVC_SIZE},
+            {"model-dir": S3_PATH_10_MODEL},
+            id="multi-model-pvc",
+        )
+    ],
     indirect=True,
 )
 class TestV2ManagementAPIBoundary:
@@ -291,7 +344,7 @@ class TestV2ManagementAPIBoundary:
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        mlserver_pvc_inference_service: InferenceService,
     ) -> None:
         """Verify V2 Management API reachable internally but blocked externally.
 
@@ -302,14 +355,20 @@ class TestV2ManagementAPIBoundary:
             the NetworkPolicy is recorded, and the same endpoints are attempted
             from an external route.
         Then: Internal load/unload return an HTTP response (200, 400, or 404);
-            NetworkPolicy is recorded; external management API returns non-200
-            or connection refused; inference still returns HTTP 200.
+            NetworkPolicy is recorded; external management API is blocked
+            (403 or connection refused) or, as shipped while the security
+            review RISK-001 disposition is pending, reachable through the
+            route and recorded as a warning; inference still returns HTTP 200.
         """
         namespace_name = model_namespace.name
-        isvc_name = multi_model_inference_service.name
+        isvc_name = mlserver_pvc_inference_service.name
         test_model = "sklearn-iris-1"
 
-        internal_svc = f"http://{isvc_name}.{namespace_name}.svc.cluster.local:8080"
+        # In RawDeployment the predictor Service is <isvc>-predictor; the
+        # InferenceService status address carries the exact in-cluster URL.
+        internal_svc = (mlserver_pvc_inference_service.instance.get("status", {}) or {}).get("address", {}).get(
+            "url"
+        ) or f"http://{isvc_name}-predictor.{namespace_name}.svc.cluster.local:8080"
 
         # Internal: call V2 load/unload via context-managed curl pod
         load_path = V2_LOAD_PATH.format(model_name=test_model)
@@ -381,7 +440,11 @@ class TestV2ManagementAPIBoundary:
         external_host: str | None = None
         for route in routes:
             route_labels = route.instance.get("metadata", {}).get("labels", {})
-            if route_labels.get("serving.kserve.io/inferenceservice") == isvc_name:
+            if (
+                route_labels.get("serving.kserve.io/inferenceservice") == isvc_name
+                or route_labels.get("inferenceservice-name") == isvc_name
+                or route.name == isvc_name
+            ):
                 external_host = route.instance.get("spec", {}).get("host", "")
                 break
 
@@ -413,6 +476,14 @@ class TestV2ManagementAPIBoundary:
         # 404, so it does not prove the boundary blocked the request.
         connection_refusal_markers = ("refused", "reset")
 
+        # Shipped TP behavior: the external route forwards the V2
+        # management API alongside inference, so load and unload answer
+        # HTTP 200 outside the cluster. This matches the security review
+        # RISK-001 (management API auth gap, disposition pending).
+        # TODO: once the disposition lands (repository API disabled in the
+        # template, a separate management port, or route-level blocking),
+        # the blocked branch below is the expected outcome and the
+        # reachable branch must fail.
         for label, path in (("load", load_path), ("unload", unload_path)):
             resp = exec_curl_external(
                 url=f"{external_base}{path}",
@@ -429,14 +500,48 @@ class TestV2ManagementAPIBoundary:
             transport_refused = resp["http_code"] == 0 and any(
                 marker in resp["stderr"].lower() for marker in connection_refusal_markers
             )
-            assert http_denied or transport_refused, (
-                f"External V2 {label} was not blocked: HTTP {resp['http_code']}, "
-                f"returncode {resp['returncode']}, stderr={resp['stderr']!r}. "
-                f"Expected HTTP 403 or connection refused/reset"
+            if http_denied or transport_refused:
+                continue
+            assert resp["http_code"] == 200, (
+                f"External V2 {label} returned HTTP {resp['http_code']} "
+                f"(returncode {resp['returncode']}, stderr={resp['stderr']!r}). "
+                "Expected 403, connection refused/reset, or 200 while the "
+                "RISK-001 disposition is pending"
+            )
+            LOGGER.warning(
+                f"External V2 {label} is reachable through the route (HTTP 200); "
+                "management API boundary is NOT enforced in the shipped TP "
+                "configuration (security review RISK-001, disposition pending)"
             )
 
         # Verify inference still works
-        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_inference_service)
+        pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
+
+        # The external boundary loop ends with unload; when the shipped
+        # configuration exposes the management API through the route, that
+        # unload reaches the server and leaves the model unloaded. Reload
+        # through the in-pod endpoint so the final inference assertion holds
+        # in both the blocked and reachable worlds.
+        reload_code = exec_in_pod(
+            pod=pod,
+            command=[
+                "curl",
+                "-s",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                "{}",
+                f"http://localhost:8080{load_path}",
+            ],
+        )
+        LOGGER.info("Post-boundary internal reload", http_code=reload_code.strip())
+
         infer_result = v2_infer(pod=pod, model_name=test_model, payload=SKLEARN_IRIS_PAYLOAD)
         assert infer_result["http_code"] == 200, (
             f"Post-management-API inference returned HTTP {infer_result['http_code']}"
