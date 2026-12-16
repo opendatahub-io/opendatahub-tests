@@ -4,10 +4,8 @@ from typing import Any
 
 import pytest
 from kubernetes.dynamic import DynamicClient
-from ocp_resources.data_science_cluster import DataScienceCluster
 from ocp_resources.deployment import Deployment
 from ocp_resources.namespace import Namespace
-from ocp_resources.resource import ResourceEditor
 from ocp_resources.role import Role
 from ocp_resources.role_binding import RoleBinding
 from ocp_resources.service_account import ServiceAccount
@@ -17,8 +15,6 @@ from utilities.constants import TRUSTYAI_SERVICE_NAME
 from utilities.infra import (
     create_inference_token,
     create_ns,
-    get_data_science_cluster,
-    restart_trustyai_operator,
 )
 
 EVALHUB_TENANT_LABEL_KEY = "evalhub.trustyai.opendatahub.io/tenant"
@@ -48,39 +44,6 @@ def trustyai_operator_deployment(admin_client: DynamicClient) -> Deployment:
         namespace=py_config["applications_namespace"],
         ensure_exists=True,
     )
-
-
-@pytest.fixture(scope="class")
-def patched_dsc_lmeval_allow_all(
-    admin_client, trustyai_operator_deployment: Deployment
-) -> Generator[DataScienceCluster]:
-    """Enable LMEval PermitOnline and PermitCodeExecution flags in the Datascience cluster."""
-    dsc = get_data_science_cluster(client=admin_client)
-    with ResourceEditor(
-        patches={
-            dsc: {
-                "spec": {
-                    "components": {
-                        "trustyai": {
-                            "eval": {
-                                "lmeval": {
-                                    "permitCodeExecution": "allow",
-                                    "permitOnline": "allow",
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    ):
-        # Restart via pod-template annotation so the operator reloads DSC
-        # flags. Do not scale to 0: platform MergeDeployments preserves live
-        # replicas when opendatahub.io/managed is unset, and a race with the
-        # TrustyAI reconciler can force-own replicas:0 leaving Managed TrustyAI
-        # permanently NotReady.
-        restart_trustyai_operator(trustyai_operator_deployment=trustyai_operator_deployment)
-        yield dsc
 
 
 # ---------------------------------------------------------------------------
