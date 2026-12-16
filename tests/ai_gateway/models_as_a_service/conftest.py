@@ -25,7 +25,7 @@ from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from pytest import FixtureRequest
 from pytest_testconfig import config as py_config
-from timeout_sampler import TimeoutExpiredError, TimeoutSampler
+from timeout_sampler import TimeoutSampler
 
 from tests.ai_gateway.models_as_a_service.maas_api_key.utils import (
     MAAS_AUTH_POLICY_FIXTURE_NAMES,
@@ -41,6 +41,7 @@ from tests.ai_gateway.models_as_a_service.observability.utils import get_maas_co
 from tests.ai_gateway.models_as_a_service.utils import (
     AIGATEWAY_GATEWAY_CLASS_NAME,
     AITENANT_INFRA_NAMESPACE,
+    MAAS_API_DEPLOYMENT_WAIT_SECONDS,
     build_maas_headers,
     capture_maas_dsc_components_patch,
     create_maas_group,
@@ -62,6 +63,7 @@ from tests.ai_gateway.models_as_a_service.utils import (
     revoke_token,
     verify_chat_completions,
     wait_for_authorino_auth_path,
+    wait_for_maas_api_deployment,
     wait_for_maas_controller_ready,
 )
 from utilities.constants import (
@@ -452,10 +454,12 @@ def maas_free_user_session(
             LOGGER.info(f"MaaS RBAC: created FREE test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
-            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
-            if idp_session:
-                LOGGER.info(f"MaaS RBAC: cleaning up FREE test IDP user '{idp_session.username}'")
-                idp_session.cleanup()
+            try:
+                restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            finally:
+                if idp_session:
+                    LOGGER.info(f"MaaS RBAC: cleaning up FREE test IDP user '{idp_session.username}'")
+                    idp_session.cleanup()
 
 
 @pytest.fixture(scope="session")
@@ -498,10 +502,12 @@ def maas_premium_user_session(
             LOGGER.info(f"MaaS RBAC: created PREMIUM test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
-            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
-            if idp_session:
-                LOGGER.info(f"MaaS RBAC: cleaning up PREMIUM test IDP user '{idp_session.username}'")
-                idp_session.cleanup()
+            try:
+                restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            finally:
+                if idp_session:
+                    LOGGER.info(f"MaaS RBAC: cleaning up PREMIUM test IDP user '{idp_session.username}'")
+                    idp_session.cleanup()
 
 
 @pytest.fixture(scope="session")
@@ -572,9 +578,14 @@ def ocp_token_for_actor(
 
         try:
             LOGGER.info(f"MaaS RBAC: obtaining token for user '{user_session.username}'")
-            yield get_openshift_token()
-        finally:
+            # The token is a string. Restore the admin context before yield so later
+            # tests in this class, including service-account checks, do not see the
+            # actor login. Class teardown runs only after those tests.
+            token = get_openshift_token()
             LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
+            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            yield token
+        finally:
             restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
 
@@ -938,15 +949,15 @@ def maas_api_infra_namespace(admin_client: DynamicClient) -> str:
         # whole session and the health check fails on a Deployment that is
         # about to be created in the infra namespace.
         LOGGER.info(
-            f"Waiting up to {_MAAS_API_DEPLOYMENT_WAIT_SECONDS}s for maas-api "
+            f"Waiting up to {MAAS_API_DEPLOYMENT_WAIT_SECONDS}s for maas-api "
             f"Deployment in infra namespace '{infra_namespace}'"
         )
-        if _wait_for_maas_api_deployment(admin_client=admin_client, namespace=infra_namespace):
+        if wait_for_maas_api_deployment(admin_client=admin_client, namespace=infra_namespace):
             LOGGER.info(f"Using MaaS API infra namespace: {infra_namespace}")
             return infra_namespace
         LOGGER.warning(
             f"Infra namespace '{infra_namespace}' exists but maas-api Deployment was not found "
-            f"within {_MAAS_API_DEPLOYMENT_WAIT_SECONDS}s, "
+            f"within {MAAS_API_DEPLOYMENT_WAIT_SECONDS}s, "
             f"falling back to applications namespace '{applications_namespace}'"
         )
     else:
@@ -955,23 +966,6 @@ def maas_api_infra_namespace(admin_client: DynamicClient) -> str:
             f"falling back to applications namespace '{applications_namespace}'"
         )
     return applications_namespace
-
-
-_MAAS_API_DEPLOYMENT_WAIT_SECONDS = 180
-
-
-def _wait_for_maas_api_deployment(admin_client: DynamicClient, namespace: str) -> bool:
-    try:
-        for exists in TimeoutSampler(
-            wait_timeout=_MAAS_API_DEPLOYMENT_WAIT_SECONDS,
-            sleep=5,
-            func=lambda: Deployment(client=admin_client, name="maas-api", namespace=namespace).exists,
-        ):
-            if exists:
-                return True
-    except TimeoutExpiredError:
-        return False
-    return False
 
 
 @pytest.fixture(scope="class")

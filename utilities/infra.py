@@ -556,18 +556,41 @@ def login_with_user_password(api_address: str, user: str, password: str | None =
 
 
 def current_kube_context() -> str:
-    """Return the active kubeconfig context name."""
-    _, out, err = run_command(command=["oc", "config", "current-context"], hide_log_command=True)
+    """Return the active kubeconfig context name.
+
+    Returns:
+        str: Name from ``oc config current-context``.
+
+    Raises:
+        RuntimeError: If the command fails or prints no context.
+    """
+    success, out, err = run_command(
+        command=["oc", "config", "current-context"],
+        hide_log_command=True,
+        verify_stderr=False,
+    )
     context = (out or "").strip()
-    if not context:
-        raise ClusterLoginError(user=(err or "current-context").strip())
+    if not success or not context:
+        detail = (err or out or "current-context").strip()
+        raise RuntimeError(f"Failed to determine current kube context: {detail}")
     return context
 
 
 def current_oc_user() -> str:
-    """Return the user reported by ``oc whoami``."""
-    _, out, _ = run_command(command=["oc", "whoami"], hide_log_command=True)
-    return (out or "").strip()
+    """Return the user reported by ``oc whoami``.
+
+    Returns:
+        str: The current oc user.
+
+    Raises:
+        RuntimeError: If ``oc whoami`` fails or prints no user.
+    """
+    success, out, err = run_command(command=["oc", "whoami"], hide_log_command=True, verify_stderr=False)
+    user = (out or "").strip()
+    if not success or not user:
+        detail = (err or out or "oc whoami failed").strip()
+        raise RuntimeError(f"Failed to determine current oc user: {detail}")
+    return user
 
 
 def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
@@ -576,22 +599,30 @@ def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
     ``oc whoami`` prints ``kube:admin``, and ``oc login -u kube:admin`` fails with
     ``username kube:admin is invalid for basic auth``. The admin credentials are
     already stored on ``context_name``.
+
+    Args:
+        context_name: Kubeconfig context captured before the test-user login.
+        expected_user: User ``oc whoami`` must report after the switch.
+
+    Raises:
+        RuntimeError: If the context switch fails or the resulting user differs.
     """
     if current_oc_user() == expected_user:
         LOGGER.info(f"oc is already '{expected_user}'")
         return
 
-    _, _out, err = run_command(
+    success, _out, err = run_command(
         command=["oc", "config", "use-context", context_name],
         hide_log_command=True,
+        verify_stderr=False,
     )
-    if err and err.lower().startswith("error"):
-        raise ClusterLoginError(user=expected_user)
+    if not success:
+        detail = (err or "").strip()
+        raise RuntimeError(f"Failed to switch kube context to '{context_name}': {detail}")
 
     actual = current_oc_user()
     if actual != expected_user:
-        LOGGER.error(f"Restored context '{context_name}' but oc user is '{actual}', expected '{expected_user}'")
-        raise ClusterLoginError(user=expected_user)
+        raise RuntimeError(f"Restored context '{context_name}' but oc user is '{actual}', expected '{expected_user}'")
     LOGGER.info(f"Restored kube context '{context_name}' as '{actual}'")
 
 
@@ -600,15 +631,20 @@ def require_oc_user(expected_user: str) -> None:
 
     Does not call ``oc login``. A basic-auth login as ``kube:admin`` is rejected
     because that username contains ``:``.
+
+    Args:
+        expected_user: User ``oc whoami`` must already report.
+
+    Raises:
+        RuntimeError: If the current oc user is not ``expected_user``.
     """
     actual = current_oc_user()
     if actual == expected_user:
         return
-    LOGGER.error(
+    raise RuntimeError(
         f"oc user is '{actual}', expected '{expected_user}'. "
         "Not attempting oc login; restore the admin kubeconfig context instead."
     )
-    raise ClusterLoginError(user=expected_user)
 
 
 @cache
