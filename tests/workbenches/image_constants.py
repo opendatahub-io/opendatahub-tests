@@ -2,9 +2,8 @@
 
 
 class WorkbenchesImages:
-    # Matches cluster ImageStream jupyter-universal-notebook:3.7
     JUPYTER_UNIVERSAL_CPU: str = (
-        "quay.io/rhoai/"
-        "odh-workbench-jupyter-universal-cpu-py312-rhel9@sha256:"
-        "ce64611e50a030ecaef6557c99bec46db7fe71956bd26e3f770d724fc471b581"  # pragma: allowlist secret
+        "quay.io/opendatahub/"
+        "odh-workbench-jupyter-universal-cpu-py312-c9s@sha256:"
+        "6e1f6da44cfffb447f737184e653649f066b963c4cc58ccb46d678bf37c7ef28"  # pragma: allowlist secret
     )
