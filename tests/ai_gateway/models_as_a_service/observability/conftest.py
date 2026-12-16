@@ -1,9 +1,11 @@
+import time
 from collections.abc import Generator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 import requests
+import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.custom_resource_definition import CustomResourceDefinition
@@ -33,6 +35,7 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     RHOAI_THANOS_QUERIER_ROUTE_NAME,
     SERVICE_MONITOR_CRD_NAME,
     THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
+    USAGE_LOGS_PIPELINE_SETTLE_PERIOD,
     USAGE_LOGS_RATE_LIMIT_TOKENS_PER_MINUTE,
     USAGE_LOGS_SEAWEEDFS_CREDENTIALS_SECRET_NAME,
     USAGE_LOGS_SEAWEEDFS_FILER_CONFIG_NAME,
@@ -72,6 +75,8 @@ from utilities.infra import (
 from utilities.plugins.constant import OpenAIEnpoints
 from utilities.resources.llm_inference_service import LLMInferenceService
 from utilities.resources.maas_config import Config as MaaSConfig
+
+LOGGER = structlog.get_logger(name=__name__)
 
 
 @pytest.fixture(scope="session")
@@ -423,12 +428,23 @@ def usage_logs_monitoring_ready(
     roll out the usage-logs collector and LokiStack for the spec patched above. The tests
     would otherwise send traffic into a pipeline that is still restarting, and those usage
     records would never reach Loki.
+
+    DSCI reporting ready is not the same as the pipeline being settled: odh-observability's
+    Monitoring reconciler periodically re-applies its desired state, and a LokiStack component
+    rollout landing moments after this wait succeeds can still tear the usage-logs collector
+    down and recreate it, dropping any request sent in between. Sleeping out a settle period
+    here, once, is cheaper than every test downstream absorbing that churn in its own timeout.
     """
     dsci_resource, patched_at = dsci_usage_logs_monitoring
     wait_for_dsci_usage_logs_conditions(
         dsci_resource=dsci_resource,
         since=patched_at,
     )
+    LOGGER.info(
+        f"Usage-logs pipeline reported ready; waiting {USAGE_LOGS_PIPELINE_SETTLE_PERIOD}s "
+        "for it to settle before sending test traffic"
+    )
+    time.sleep(USAGE_LOGS_PIPELINE_SETTLE_PERIOD)
 
 
 @pytest.fixture(scope="class")

@@ -11,6 +11,18 @@ INFER_ENDPOINT = "v2/models/$model_name/infer"
 RESPONSE_FIELD_MAP = {
         "response_output": "output",
     }
+# Matches any JSON serialization of a number in [0, 1]: signed zero (-0.0), exact
+# one (1, 1.0, 1e-03), proper fractions (0.25, 0.5e-2) and scaled mantissas
+# (1e-05, 2.5e-05). Out-of-range values (2.0, -0.25, 1.0002) and values pushed
+# beyond 1 by a positive exponent (0.5e+1, 1e05) do not match.
+PROBABILITY_PATTERN = (
+    r"(?:"
+    r"-?0(?:\.0+)?(?:[eE][-+]?\d+)?"  # zero, including -0.0
+    r"|1(?:\.0+)?(?:[eE](?:-\d+|\+?0+))?"  # exactly one, including 1.0 and 1e-03
+    r"|0\.\d+(?:[eE](?:-\d+|\+?0+))?"  # 0.xxx, exponents may not exceed 1
+    r"|[1-9](?:\.\d+)?[eE]-\d*[1-9]\d*"  # mantissa >= 1 scaled below 1 (1e-05)
+    r")"
+)
 DEFAULT_HTTP_QUERY = {
     "endpoint": INFER_ENDPOINT,
     "header": "Content-type:application/json",
@@ -47,8 +59,22 @@ OPENVINO_INFERENCE_CONFIG = {
             "use_regex": True
         },
         "age-gender-recognition": {
-            "query_input": "@utilities/manifests/openvino/age-gender-recognition-retail-0001.jpg",
-            "query_output": r'{"outputs":{(?=.*"age_conv3":\[\[\[\[0.\d+\]\]\]\])(?=.*"prob":\[\[\[\[0.\d+\]\],\[\[0.\d+\]\]\]\].*)',
+            "query_input": "@utilities/manifests/openvino/age-gender-input.json",
+            # Field order inside each output object is not significant in JSON, and
+            # probabilities may serialize as 1.0, 0.1234 or 1e-05, so each output
+            # object is validated with order-agnostic lookaheads scoped to the object
+            # (no nested braces inside an output object) and a generic float pattern.
+            "query_output": (
+                r'{"model_name":".*","model_version":".*","outputs":\['
+                r'(?=.*\{(?=[^{}]*"name":"age_conv3")(?=[^{}]*"shape":\[1,1,1,1\])'
+                r'(?=[^{}]*"datatype":"FP32")(?=[^{}]*"data":\[\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\])'
+                r'[^{}]*\})'
+                r'(?=.*\{(?=[^{}]*"name":"prob")(?=[^{}]*"shape":\[1,2,1,1\])'
+                r'(?=[^{}]*"datatype":"FP32")'
+                r'(?=[^{}]*"data":\[' + PROBABILITY_PATTERN + r',' + PROBABILITY_PATTERN + r'\])'
+                r'[^{}]*\})'
+                r'.*\]\}'
+            ),
             "use_regex": True
         },
 
@@ -73,7 +99,7 @@ OPENVINO_INFERENCE_CONFIG = {
     "age-gender-recognition":
         {
             "http": {
-                "endpoint": "v1/models/$model_name:predict",
+                "endpoint": "v2/models/$model_name/infer",
                 "header": "Content-type:application/json",
                 "body": '$query_input',
                 "response_fields_map": {

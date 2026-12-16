@@ -544,7 +544,7 @@ def wait_for_auth_policy_accepted(
         for _ in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=auth_policy.get,
+            func=lambda: auth_policy.exists,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
         ):
             if not auth_policy.exists:

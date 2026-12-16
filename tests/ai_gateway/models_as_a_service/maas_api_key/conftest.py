@@ -1,3 +1,4 @@
+import shlex
 from collections.abc import Generator
 from typing import Any
 
@@ -13,6 +14,7 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.network_policy import NetworkPolicy
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
+from pyhelper_utils.shell import run_command
 
 from tests.ai_gateway.models_as_a_service.maas_api_key.utils import (
     MAAS_GATEWAY_AUTH_POLICY_NAME,
@@ -348,6 +350,26 @@ def maas_api_pod_name(
         f"found {len(running_pods)} running out of {len(all_pods)} total"
     )
     return running_pods[0].name
+
+
+MAAS_CLEANUP_SERVICE_ACCOUNT = "maas-api-cleanup"
+MAAS_CLEANUP_TOKEN_DURATION = "600s"
+
+
+@pytest.fixture()
+def maas_cleanup_service_account_token(maas_api_infra_namespace: str) -> str:
+    """Short-lived token for the maas-api-cleanup ServiceAccount (internal cleanup endpoint auth)."""
+    cmd = (
+        f"oc create token {MAAS_CLEANUP_SERVICE_ACCOUNT} -n {maas_api_infra_namespace} "
+        f"--duration={MAAS_CLEANUP_TOKEN_DURATION}"
+    )
+    LOGGER.info(f"[ephemeral] Retrieving cleanup SA token in namespace {maas_api_infra_namespace}")
+    command_success, out, err = run_command(command=shlex.split(cmd), verify_stderr=False)
+    if not command_success or not out.strip():
+        raise AssertionError(
+            f"Failed to create token for {MAAS_CLEANUP_SERVICE_ACCOUNT} in {maas_api_infra_namespace}: {err!s}"
+        )
+    return out.strip()
 
 
 @pytest.fixture()

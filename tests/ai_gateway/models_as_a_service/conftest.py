@@ -1,6 +1,6 @@
 import base64
-import urllib.request
 from collections.abc import Generator
+from contextlib import ExitStack
 from copy import deepcopy
 from typing import Any
 
@@ -39,6 +39,7 @@ from tests.ai_gateway.models_as_a_service.maas_subscription.utils import (
 )
 from tests.ai_gateway.models_as_a_service.observability.utils import get_maas_config_default
 from tests.ai_gateway.models_as_a_service.utils import (
+    AIGATEWAY_GATEWAY_CLASS_NAME,
     AITENANT_INFRA_NAMESPACE,
     build_maas_headers,
     capture_maas_dsc_components_patch,
@@ -51,8 +52,10 @@ from tests.ai_gateway.models_as_a_service.utils import (
     get_total_tokens,
     host_from_ingress_domain,
     maas_component_patch,
+    maas_gateway_external_route,
     maas_gateway_listeners,
     maas_gateway_rate_limits_patched,
+    maas_http_session,
     mint_token,
     patch_llmisvc_with_maas_router,
     restore_maas_dsc_components_patch,
@@ -102,23 +105,10 @@ def aitenant_infra_namespace(admin_client: DynamicClient) -> str:
 
 @pytest.fixture(scope="session")
 def request_session_http() -> Generator[requests.Session]:
-    session = requests.Session()
-    session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
-    session.verify = False
-    # REQUESTS_CA_BUNDLE (set by router_ca_bundle_env so module-level inference
-    # calls can verify gateway Route certificates) overrides a session-level
-    # verify=False in requests, which would make every session call that does
-    # not pass verify= per-request verify against the router CA instead. The
-    # default gateway may serve a certificate that does not match that bundle
-    # (or its own hostname), so keep this session's verify=False authoritative.
-    session.trust_env = False
-    # trust_env=False also disables requests' environment proxy support, so a
-    # runner that reaches the gateway Route only through a proxy would lose
-    # connectivity; restore the environment proxies explicitly. REQUESTS_CA_BUNDLE
-    # is still not picked up, keeping this session's verify=False authoritative.
-    session.proxies.update(urllib.request.getproxies())
-    yield session
-    session.close()
+    """HTTP session for gateways that may not present a matching certificate."""
+    with maas_http_session(verify=False) as session:
+        session.headers.update({"User-Agent": "odh-maas-billing-tests/1"})
+        yield session
 
 
 @pytest.fixture(scope="class")
@@ -779,6 +769,21 @@ def maas_inference_service_tinyllama_modelcar(
                 "limits": {"cpu": "2", "memory": "12Gi"},
                 "requests": {"cpu": "1", "memory": "8Gi"},
             },
+            container_env=[
+                {"name": "VLLM_LOGGING_LEVEL", "value": "DEBUG"},
+                # --enable-prefix-caching is also vLLM's default; made explicit here because the
+                # usage-logs tests rely on repeated prompts producing a real cache hit.
+                # --enable-prompt-tokens-details makes vLLM report usage.prompt_tokens_details
+                # .cached_tokens, which the MaaS gateway's usage-logs pipeline surfaces as the
+                # Loki tokens_cached field; without it, that field is always "0" regardless of
+                # whether a cache hit actually occurred.
+                {
+                    "name": "VLLM_ADDITIONAL_ARGS",
+                    "value": "--ssl-ciphers ECDHE+AESGCM:DHE+AESGCM "
+                    "--enable-prefix-caching --enable-prompt-tokens-details",
+                },
+                {"name": "VLLM_CPU_KVCACHE_SPACE", "value": "4"},
+            ],
             wait=False,
             timeout=900,
         ) as llm_service,
@@ -981,6 +986,7 @@ def maas_api_endpoints_ready(
 @pytest.fixture(scope="session")
 def authorino_tls_configured(
     admin_client: DynamicClient,
+    maas_gateway_api: None,
     request_session_http: requests.Session,
 ) -> Generator[None, Any, Any]:
     """Configure Authorino TLS for MaaS API communication."""
@@ -1026,11 +1032,11 @@ def authorino_tls_configured(
                             "env": [
                                 {
                                     "name": "SSL_CERT_FILE",
-                                    "value": "/etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt",
+                                    "value": "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt",
                                 },
                                 {
                                     "name": "REQUESTS_CA_BUNDLE",
-                                    "value": "/etc/ssl/certs/openshift-service-ca/service-ca-bundle.crt",
+                                    "value": "/var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt",
                                 },
                             ],
                         }
@@ -1139,61 +1145,60 @@ def maas_gateway_api(
         namespace=MAAS_GATEWAY_NAMESPACE,
     )
 
-    if gw.exists:
-        LOGGER.info(f"Reusing existing gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
-        listeners = deepcopy(x=gw.instance.to_dict()["spec"]["listeners"])
-        for listener in listeners:
-            # LLM-d scenarios create namespaces outside the installed Gateway's selector.
-            # Keep each listener's certificate and hostname so MaaS re-encrypt routes remain valid.
-            listener.setdefault("allowedRoutes", {})["namespaces"] = {"from": "All"}
-        with ResourceEditor(
-            patches={
-                gw: {
-                    "metadata": {"annotations": {"security.opendatahub.io/authorino-tls-bootstrap": "true"}},
-                    "spec": {"listeners": listeners},
-                }
-            }
-        ):
+    with ExitStack() as stack:
+        if gw.exists:
+            LOGGER.info(f"Reusing existing gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
+            listeners = deepcopy(x=gw.instance.to_dict()["spec"]["listeners"])
+            for listener in listeners:
+                listener.setdefault("allowedRoutes", {})["namespaces"] = {"from": "All"}
+            stack.enter_context(
+                cm=ResourceEditor(
+                    patches={
+                        gw: {
+                            "metadata": {"annotations": {"security.opendatahub.io/authorino-tls-bootstrap": "true"}},
+                            "spec": {"listeners": listeners},
+                        }
+                    }
+                )
+            )
+        else:
+            gw = stack.enter_context(
+                cm=Gateway(
+                    client=admin_client,
+                    name=MAAS_GATEWAY_NAME,
+                    namespace=MAAS_GATEWAY_NAMESPACE,
+                    gateway_class_name=AIGATEWAY_GATEWAY_CLASS_NAME,
+                    listeners=maas_gateway_listeners(hostname=maas_gateway_api_hostname),
+                    annotations={
+                        "opendatahub.io/managed": "false",
+                        "security.opendatahub.io/authorino-tls-bootstrap": "true",
+                    },
+                    label={
+                        "app.kubernetes.io/name": "maas",
+                        "app.kubernetes.io/instance": MAAS_GATEWAY_NAME,
+                        "app.kubernetes.io/component": "gateway",
+                        "opendatahub.io/managed": "false",
+                    },
+                    wait_for_resource=True,
+                    teardown=True,
+                )
+            )
 
-            def current_gateway() -> dict[str, Any]:
-                return gw.instance.to_dict()
+        def current_gateway() -> dict[str, Any]:
+            return gw.instance.to_dict()
 
-            for gateway_sample in TimeoutSampler(
-                wait_timeout=300,
-                sleep=1,
-                func=current_gateway,
+        for gateway_sample in TimeoutSampler(wait_timeout=300, sleep=1, func=current_gateway):
+            if any(
+                condition.get("type") == "Programmed"
+                and condition.get("status") == "True"
+                and condition.get("observedGeneration") == gateway_sample["metadata"]["generation"]
+                for condition in gateway_sample.get("status", {}).get("conditions", [])
             ):
-                if any(
-                    condition.get("type") == "Programmed"
-                    and condition.get("status") == "True"
-                    and condition.get("observedGeneration") == gateway_sample["metadata"]["generation"]
-                    for condition in gateway_sample.get("status", {}).get("conditions", [])
-                ):
-                    break
-            yield
-    else:
-        LOGGER.info(f"Creating gateway {MAAS_GATEWAY_NAMESPACE}/{MAAS_GATEWAY_NAME}")
-        with Gateway(
-            client=admin_client,
-            name=MAAS_GATEWAY_NAME,
-            namespace=MAAS_GATEWAY_NAMESPACE,
-            gateway_class_name="openshift-default",
-            listeners=maas_gateway_listeners(hostname=maas_gateway_api_hostname),
-            annotations={
-                "opendatahub.io/managed": "false",
-                "security.opendatahub.io/authorino-tls-bootstrap": "true",
-            },
-            label={
-                "app.kubernetes.io/name": "maas",
-                "app.kubernetes.io/instance": MAAS_GATEWAY_NAME,
-                "app.kubernetes.io/component": "gateway",
-                "opendatahub.io/managed": "false",
-            },
-            ensure_exists=False,
-            wait_for_resource=True,
-            teardown=True,
-        ):
-            yield
+                break
+        stack.enter_context(
+            cm=maas_gateway_external_route(admin_client=admin_client, gateway=gw, hostname=maas_gateway_api_hostname)
+        )
+        yield
 
 
 @pytest.fixture(scope="session")
@@ -1558,6 +1563,12 @@ def minimal_subscription_for_modelcar(
 
     Without this, maas-api's CreateAPIKey handler rejects token minting with
     "no matching subscription found for user" even when a MaaSAuthPolicy is in place.
+
+    The quota must stay well above what the usage-logs tests sharing this class-scoped
+    subscription can consume: both the non-streaming and streaming tests send
+    USAGE_LOGS_INFERENCE_CALLS calls each with the long USAGE_LOGS_CACHE_HIT_PROMPT (~177
+    tokens) and max_tokens=50, so their combined usage (up to ~1362 tokens) can land inside
+    the same 1-minute Limitador window and trip a too-tight quota with a spurious 429.
     """
     sub_name = f"e2e-authz-modelcar-sub-{generate_random_name()}"
     with create_maas_subscription(
@@ -1567,7 +1578,7 @@ def minimal_subscription_for_modelcar(
         owner_group_name="system:authenticated",
         model_name=maas_model_tinyllama_modelcar.name,
         model_namespace=maas_model_tinyllama_modelcar.namespace,
-        tokens_per_minute=1000,
+        tokens_per_minute=5000,
         window="1m",
         priority=0,
         teardown=True,

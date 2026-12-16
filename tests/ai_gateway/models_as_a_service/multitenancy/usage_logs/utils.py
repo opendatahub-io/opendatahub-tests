@@ -101,7 +101,6 @@ def _config_patch_apply_to(patch: Mapping[str, Any]) -> str | None:
 
 def _envoy_filter_config_patches(envoy_filter: EnvoyFilter) -> list[Mapping[str, Any]]:
     """Return spec.configPatches from a fetched EnvoyFilter."""
-    envoy_filter.get()
     spec = envoy_filter.instance.to_dict().get("spec") or {}
     raw_patches = spec.get("configPatches") or spec.get("config_patches") or []
     patches: list[Mapping[str, Any]] = []
@@ -238,7 +237,6 @@ def usage_logs_tenancy_proxy_ready(
     )
     if not deployment.exists:
         return False
-    deployment.get()
     status = deployment.instance.status
     return bool(status and status.availableReplicas and status.availableReplicas >= 1)
 
@@ -296,7 +294,6 @@ def _monitoring_cr_condition_fields(
     monitoring = Monitoring(client=admin_client, name=MONITORING_INSTANCE_NAME)
     if not monitoring.exists:
         return None, None, None
-    monitoring.get()
     status = monitoring.instance.status
     if status is None:
         return None, None, None

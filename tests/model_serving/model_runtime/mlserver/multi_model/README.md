@@ -1,0 +1,63 @@
+# MLServer Multi-Model Serving Tests
+
+End-to-end tests for MLServer multi-model serving on the static resident-model path.
+
+Main suite overview: [`mlserver/README.md`](../README.md) | Test plan: [test-plans-data v1.2.0](https://gitlab.com/redhat/rhel-ai/agentic-ci/test-plans-data/-/tree/main/RHAISTRAT/20261113-140848-RHAISTRAT-3033/multi_model_serving_predictive_ai_tp)
+
+## Scope
+
+Validates the 10-model static resident set (3 sklearn, 2 xgboost, 2 lightgbm, 3 onnx) and the negative/upgrade scenarios that characterize MLServer's handling of malformed configuration, unsupported implementations, missing artifacts, resource and storage exhaustion, and operator upgrade preservation.
+
+## S3 Bucket Inputs
+
+The suite sources model artifacts from the shared QE bucket (the same bucket used by `mlserver/s3`, `mlserver/gpu`, etc.) via `MODELS_S3_BUCKET_*` + `s3_models_storage_uri`. Six prefixes must be staged in the bucket (populated via the existing QE population process; no model data is committed to the repo):
+
+* `mlserver/model_repository/` — 10-model happy path (sklearn-iris-{1..3}, xgb-classifier-{1,2}, lgbm-classifier-{1,2}, onnx-iris-{1..3})
+* `mlserver/multi_version/` — shared-model `v1.0` + `v2.0` for name/version disambiguation
+* `mlserver/one_failed_model/` — 9 valid + 1 bad artifact reference (`nonexistent.joblib`) for error isolation
+* `mlserver/malformed_settings/` — 2 valid + `bad-model` with broken JSON
+* `mlserver/unsupported_impl/` — 2 valid + `custom.MyModel` (`custom-model/`)
+* `mlserver/missing_artifact/` — 2 valid + `missing-model` (`nonexistent.joblib`)
+
+`one_failed_model` and `missing_artifact` intentionally share the same failure artifact (`./nonexistent.joblib`) to cover different model-set sizes (10 vs 3) — keep both prefixes.
+
+## Prerequisites
+
+Same as `mlserver/s3` (consumed by `valid_aws_config`):
+
+* S3 bucket name, region, endpoint URL, AWS access/secret keys
+
+## Running Tests
+
+```bash
+OC_BINARY_PATH=/usr/local/bin/oc uv run pytest tests/model_serving/model_runtime/mlserver/multi_model \
+  --aws-access-key-id=<aws-access-key-id> \
+  --aws-secret-access-key=<aws-secret-access-key> \
+  --models-s3-bucket-name=<bucket-name> \
+  --models-s3-bucket-region=<region> \
+  --models-s3-bucket-endpoint=<endpoint-url>
+```
+
+Run a tier:
+
+```bash
+uv run pytest tests/model_serving/model_runtime/mlserver/multi_model -m tier1 --collect-only
+```
+
+Slow tests (e.g. `TC-E2E-003` 5 min stability wait) carry `@pytest.mark.slow`.
+
+## Layout
+
+```text
+tests/model_serving/model_runtime/mlserver/multi_model/
+├── conftest.py  # fixtures scoped to this suite (no shared conftest mutation)
+├── constant.py  # S3 prefixes, model names, payloads, timeouts
+├── utils.py     # V2 helpers + pod/image utilities
+├── test_e2e_multi_model_serving.py
+├── test_neg_multi_model_serving.py
+├── test_nfr_multi_model_serving.py
+├── test_upg_multi_model_serving.py
+└── README.md
+```
+
+Fleet tests (`multi_model_fleet`) share one `RWO` `PVC` across 5 `InferenceServices` — see docstring in `conftest.py` for the single-node / `RWX` caveat on multi-node clusters.

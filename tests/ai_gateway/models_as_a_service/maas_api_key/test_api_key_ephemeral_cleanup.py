@@ -126,6 +126,7 @@ class TestEphemeralKeyCleanup:
         ephemeral_api_key: dict[str, Any],
         maas_api_pod_name: str,
         maas_api_infra_namespace: str,
+        maas_cleanup_service_account_token: str,
     ) -> None:
         """Verify the cleanup endpoint does not delete active (non-expired) ephemeral keys."""
         key_id = ephemeral_api_key["id"]
@@ -146,6 +147,7 @@ class TestEphemeralKeyCleanup:
         ):
             cleanup_response = requests.post(
                 url="https://localhost:28443/internal/v1/api-keys/cleanup",
+                headers={"Authorization": f"Bearer {maas_cleanup_service_account_token}"},
                 timeout=30,
                 verify=False,
             )

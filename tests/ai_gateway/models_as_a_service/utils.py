@@ -2,9 +2,9 @@ import base64
 import json
 import os
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote, urlparse
 
 import requests
@@ -19,6 +19,7 @@ from ocp_resources.gateway_gateway_networking_k8s_io import Gateway
 from ocp_resources.group import Group
 from ocp_resources.ingress_config_openshift_io import Ingress as IngressConfig
 from ocp_resources.resource import NamespacedResource, ResourceEditor
+from ocp_resources.service import Service
 from requests import Response
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -36,6 +37,7 @@ from utilities.resources.http_route import HTTPRoute
 from utilities.resources.llm_inference_service import LLMInferenceService
 from utilities.resources.maastenantconfig import MaasTenantConfig
 from utilities.resources.rate_limit_policy import RateLimitPolicy
+from utilities.resources.route import Route
 from utilities.resources.tenant import Tenant
 from utilities.resources.token_rate_limit_policy import TokenRateLimitPolicy
 
@@ -235,6 +237,172 @@ def host_from_ingress_domain(client) -> str:
     domain = ingress_config.instance.spec.get("domain")
     assert domain, "Ingress 'cluster' missing spec.domain (ingresses.config.openshift.io)"
     return f"maas.{domain}"
+
+
+class _MaaSSession(requests.Session):
+    """Resolve environment proxies per URL without enabling netrc authentication."""
+
+    def merge_environment_settings(
+        self,
+        url: str,
+        proxies: dict[str, str] | None,
+        stream: bool | None,
+        verify: bool | str | None,
+        cert: str | tuple[str, str] | None,
+    ) -> dict[str, Any]:
+        """Merge request settings with URL-specific environment proxies.
+
+        Args:
+            url: Request URL used to evaluate NO_PROXY.
+            proxies: Explicit request proxies, which take precedence.
+            stream: Whether to stream the response.
+            verify: Request-specific certificate verification setting.
+            cert: Client certificate configuration.
+
+        Returns:
+            Merged settings for the request adapter.
+        """
+        resolved_proxies = dict(proxies or {})
+        for scheme, proxy in requests.utils.get_environ_proxies(url, no_proxy=resolved_proxies.get("no_proxy")).items():
+            resolved_proxies.setdefault(scheme, proxy)
+        return super().merge_environment_settings(url, resolved_proxies, stream, verify, cert)
+
+
+@contextmanager
+def maas_http_session(*, verify: bool | str | None = None) -> Generator[requests.Session]:
+    """Create a MaaS HTTP session with explicit TLS verification and URL-aware proxies.
+
+    Args:
+        verify: Whether to verify certificates, or a CA bundle path. If omitted,
+            use REQUESTS_CA_BUNDLE when set, otherwise use the default trusted CAs.
+
+    Yields:
+        A configured session that is closed on exit.
+    """
+    with _MaaSSession() as session:
+        # Keep netrc credentials from replacing explicit Bearer authentication.
+        session.trust_env = False
+        session.verify = (os.environ.get("REQUESTS_CA_BUNDLE") or True) if verify is None else verify
+        yield session
+
+
+@contextmanager
+def maas_gateway_external_route(
+    admin_client: DynamicClient,
+    gateway: Gateway,
+    hostname: str,
+) -> Generator[None]:
+    """Expose the default Gateway at the hostname used by MaaS clients.
+
+    Reuse existing Routes. Otherwise, temporarily add an HTTP listener when
+    needed and create an edge Route, leaving installed HTTPS certificates alone.
+
+    Args:
+        admin_client: Client used to manage the Gateway and Route.
+        gateway: Default MaaS Gateway to expose.
+        hostname: External hostname expected by the MaaS API fixtures.
+
+    Yields:
+        Control while the external Route is available.
+    """
+    existing_routes = [route for route in Route.get(client=admin_client) if route.instance.spec.host == hostname]
+    if existing_routes:
+        gateway_services = {
+            service.name
+            for service in Service.get(
+                client=admin_client,
+                namespace=gateway.namespace,
+                label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+            )
+        }
+        for route in existing_routes:
+            instance = route.instance.to_dict()
+            spec = instance["spec"]
+            admitted = any(
+                condition.get("type") == "Admitted" and condition.get("status") == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            )
+            backends = [
+                backend
+                for backend in [spec["to"], *spec.get("alternateBackends", [])]
+                if backend.get("weight", 100) > 0
+            ]
+            assert (
+                admitted
+                and backends
+                and route.namespace == gateway.namespace
+                and spec.get("path", "") in ("", "/")
+                and all(
+                    backend.get("kind", "Service") == "Service" and backend.get("name") in gateway_services
+                    for backend in backends
+                )
+            ), f"Conflicting Route {route.namespace}/{route.name} for MaaS hostname {hostname}"
+        yield
+        return
+
+    listeners = gateway.instance.to_dict()["spec"]["listeners"]
+    with ExitStack() as stack:
+        if not any(
+            listener["protocol"] == "HTTP" and listener["port"] == 80 and listener.get("hostname") in (None, hostname)
+            for listener in listeners
+        ):
+            stack.enter_context(
+                cm=ResourceEditor(
+                    patches={
+                        gateway: {
+                            "spec": {
+                                "listeners": [
+                                    *listeners,
+                                    {
+                                        "name": "maas-test-http",
+                                        "port": 80,
+                                        "protocol": "HTTP",
+                                        "allowedRoutes": {"namespaces": {"from": "All"}},
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                )
+            )
+        services = []
+        for services in TimeoutSampler(
+            wait_timeout=120,
+            sleep=2,
+            func=lambda: [
+                service
+                for service in Service.get(
+                    client=admin_client,
+                    namespace=gateway.namespace,
+                    label_selector=f"gateway.networking.k8s.io/gateway-name={gateway.name}",
+                )
+                if any(port.port == 80 for port in service.instance.spec.ports)
+            ],
+        ):
+            if services:
+                break
+        assert len(services) == 1, "Expected one default Gateway Service exposing HTTP port 80"
+        route = stack.enter_context(
+            cm=Route(
+                client=admin_client,
+                namespace=gateway.namespace,
+                name="maas-api-test",
+                host=hostname,
+                to={"kind": "Service", "name": services[0].name, "weight": 100},
+                port={"targetPort": 80},
+                tls={"termination": "edge", "insecureEdgeTerminationPolicy": "Redirect"},
+                teardown=True,
+            )
+        )
+        for instance in TimeoutSampler(wait_timeout=120, sleep=2, func=lambda: route.instance):
+            if any(
+                condition.type == "Admitted" and condition.status == "True"
+                for ingress in instance.get("status", {}).get("ingress", [])
+                for condition in ingress.get("conditions", [])
+            ):
+                break
+        yield
 
 
 def wait_for_authorino_auth_path(
@@ -494,6 +662,16 @@ def verify_chat_completions(
     return response
 
 
+class StreamingUsage(NamedTuple):
+    """Usage reported by a streaming chat-completions call's terminal usage event."""
+
+    model: str
+    total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
 def verify_streaming_chat_completions(
     request_session_http: requests.Session,
     model_url: str,
@@ -506,7 +684,7 @@ def verify_streaming_chat_completions(
     request_timeout_seconds: int = 60,
     log_prefix: str = "MaaS streaming",
     max_sse_lines: int = 1000,
-) -> tuple[str, int]:
+) -> StreamingUsage:
     """Verify a streaming (SSE) /v1/chat/completions call and return its reported usage.
 
     Sends `stream: true` with `stream_options.include_usage: true` so the stream's terminal
@@ -529,8 +707,10 @@ def verify_streaming_chat_completions(
         max_sse_lines: Upper bound on SSE lines consumed, so a runaway stream fails loudly.
 
     Returns:
-        The model name reported by the streamed chunks and the total tokens from the
-        terminal usage event.
+        The model name reported by the streamed chunks and the usage from the terminal usage
+        event: total, prompt (input), completion (output), and cached tokens. cached_tokens is
+        0 when the server omits usage.prompt_tokens_details (e.g. --enable-prompt-tokens-details
+        not set) or reports no cache hit.
 
     Raises:
         AssertionError: If the response is not a 200 event-stream, produces no content, or
@@ -551,6 +731,9 @@ def verify_streaming_chat_completions(
     streamed_model = ""
     streamed_content = ""
     usage_total_tokens: int | None = None
+    usage_prompt_tokens: int | None = None
+    usage_completion_tokens: int | None = None
+    usage_cached_tokens = 0
     done_received = False
 
     with request_session_http.post(
@@ -599,8 +782,20 @@ def verify_streaming_chat_completions(
                         f"Streaming usage total_tokens={usage_total_tokens} does not match "
                         f"prompt_tokens={prompt_tokens} + completion_tokens={completion_tokens}"
                     )
+                    usage_prompt_tokens = prompt_tokens
+                    usage_completion_tokens = completion_tokens
 
-    LOGGER.info(f"{log_prefix}: streaming model={streamed_model!r} total_tokens={usage_total_tokens}")
+                prompt_tokens_details = usage.get("prompt_tokens_details")
+                if isinstance(prompt_tokens_details, dict):
+                    cached_tokens = prompt_tokens_details.get("cached_tokens")
+                    if isinstance(cached_tokens, int):
+                        usage_cached_tokens = cached_tokens
+
+    LOGGER.info(
+        f"{log_prefix}: streaming model={streamed_model!r} total_tokens={usage_total_tokens} "
+        f"prompt_tokens={usage_prompt_tokens} completion_tokens={usage_completion_tokens} "
+        f"cached_tokens={usage_cached_tokens}"
+    )
 
     assert done_received, "Streaming response ended without a [DONE] event"
     assert streamed_model, "Streaming response did not report a 'model' field"
@@ -609,8 +804,18 @@ def verify_streaming_chat_completions(
         "Streaming response did not report positive token usage; expected stream_options.include_usage "
         f"to produce a terminal event with usage.total_tokens, got {usage_total_tokens!r}"
     )
+    assert usage_prompt_tokens is not None and usage_completion_tokens is not None, (
+        "Streaming response's terminal usage event did not report both prompt_tokens and "
+        f"completion_tokens; got usage with total_tokens={usage_total_tokens!r}"
+    )
 
-    return streamed_model, usage_total_tokens
+    return StreamingUsage(
+        model=streamed_model,
+        total_tokens=usage_total_tokens,
+        prompt_tokens=usage_prompt_tokens,
+        completion_tokens=usage_completion_tokens,
+        cached_tokens=usage_cached_tokens,
+    )
 
 
 def assert_mixed_200_and_429(
@@ -790,6 +995,85 @@ def get_total_tokens(resp: Response, *, fail_if_missing: bool = False) -> int | 
             f"Token usage not found in header or JSON body; headers={dict(resp.headers)} body={resp.text[:500]}"
         )
     return None
+
+
+class TokenUsageBreakdown(NamedTuple):
+    """Prompt (input), completion (output), and cached token counts from a response's usage object."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
+def get_token_usage_breakdown(resp: Response, *, fail_if_missing: bool = False) -> TokenUsageBreakdown | None:
+    """Extract prompt, completion, and cached token usage from a MaaS response's JSON body.
+
+    cached_tokens comes from usage.prompt_tokens_details.cached_tokens, which the upstream model
+    only reports when prompt-tokens-details reporting is enabled on the server; it defaults to 0
+    when that field is absent, matching the MaaS gateway's own fallback for the Loki
+    tokens_cached usage-log field.
+
+    Args:
+        resp: HTTP response returned by a MaaS inference endpoint.
+        fail_if_missing: If True, raise AssertionError when prompt/completion token usage cannot
+            be extracted.
+
+    Returns:
+        A TokenUsageBreakdown if available, otherwise None.
+
+    Raises:
+        AssertionError: If fail_if_missing=True and prompt/completion token usage cannot be
+            extracted.
+    """
+    try:
+        body: Any = resp.json()
+    except ValueError:
+        if fail_if_missing:
+            raise AssertionError(
+                "Token usage not found: response body is not JSON; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')}"
+            ) from None
+        return None
+
+    usage = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(usage, dict):
+        if fail_if_missing:
+            body_keys = sorted(body) if isinstance(body, dict) else type(body).__name__
+            raise AssertionError(
+                "Response body has no 'usage' object; "
+                f"status_code={resp.status_code} content_type={resp.headers.get('Content-Type')} body_keys={body_keys}"
+            )
+        return None
+
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_tokens = usage.get("completion_tokens")
+    if not isinstance(prompt_tokens, int) or not isinstance(completion_tokens, int):
+        if fail_if_missing:
+            missing_fields = [
+                field_name
+                for field_name, field_value in (
+                    ("usage.prompt_tokens", prompt_tokens),
+                    ("usage.completion_tokens", completion_tokens),
+                )
+                if not isinstance(field_value, int)
+            ]
+            raise AssertionError(
+                f"Token usage missing from response body: {missing_fields}; usage_keys={sorted(usage)}"
+            )
+        return None
+
+    cached_tokens = 0
+    prompt_tokens_details = usage.get("prompt_tokens_details")
+    if isinstance(prompt_tokens_details, dict):
+        cached_value = prompt_tokens_details.get("cached_tokens")
+        if isinstance(cached_value, int):
+            cached_tokens = cached_value
+
+    return TokenUsageBreakdown(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cached_tokens=cached_tokens,
+    )
 
 
 def maas_gateway_listeners(hostname: str) -> list[dict[str, Any]]:

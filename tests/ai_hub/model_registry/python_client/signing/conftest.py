@@ -27,7 +27,7 @@ from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
 from ocp_resources.subscription import Subscription
-from ocp_utilities.operators import install_operator, uninstall_operator
+from ocp_utilities.operators import install_operator
 from pyhelper_utils.shell import run_command
 from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutSampler
@@ -72,6 +72,7 @@ from utilities.constants import (
 )
 from utilities.general import b64_encoded_string, get_s3_secret_dict
 from utilities.infra import get_openshift_token, is_managed_cluster
+from utilities.operator_utils import uninstall_operator
 from utilities.resources.model_registry_modelregistry_opendatahub_io import ModelRegistry
 from utilities.resources.route import Route
 from utilities.resources.securesign import Securesign
