@@ -19,11 +19,22 @@ POWER_UNSUPPORTED_PATHS: tuple[str, ...] = (
 )
 
 
+def _power_cluster_detected() -> bool:
+    """Return True when the cluster workers are Power (ppc64le); False if the cluster is unreachable."""
+    try:
+        return is_power_cluster(client=get_client())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Config) -> None:
     """Skip tests under ``POWER_UNSUPPORTED_PATHS`` when the cluster workers are Power (ppc64le)."""
+    if config.option.collectonly or config.option.setupplan:
+        return
+
     unsupported_paths = [config.rootpath / relative_path for relative_path in POWER_UNSUPPORTED_PATHS]
     matching_items = [item for item in items if any(item.path.is_relative_to(path) for path in unsupported_paths)]
-    if not matching_items or not is_power_cluster(client=get_client()):
+    if not matching_items or not _power_cluster_detected():
         return
 
     skip_marker = pytest.mark.skip(reason="ppc64le cluster detected; test runtime is not supported on Power")
