@@ -216,9 +216,11 @@ def wait_for_maas_api_deployment(admin_client: DynamicClient, namespace: str) ->
     Raises:
         Exception: The last lookup error when API failures consume the wait.
     """
+    poll_seconds = 5
     deadline = time.monotonic() + MAAS_API_DEPLOYMENT_WAIT_SECONDS
+    max_attempts = (MAAS_API_DEPLOYMENT_WAIT_SECONDS // poll_seconds) + 1
     last_error: Exception | None = None
-    while True:
+    for _attempt in range(max_attempts):
         try:
             if Deployment(client=admin_client, name="maas-api", namespace=namespace).exists:
                 return True
@@ -227,10 +229,11 @@ def wait_for_maas_api_deployment(admin_client: DynamicClient, namespace: str) ->
             last_error = exc
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            if last_error is not None:
-                raise last_error
-            return False
-        time.sleep(min(5, remaining))
+            break
+        time.sleep(min(poll_seconds, remaining))
+    if last_error is not None:
+        raise last_error
+    return False
 
 
 def wait_for_maas_controller_ready(
