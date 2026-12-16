@@ -430,8 +430,18 @@ def maas_free_user_session(
         idp_name = maas_rbac_idp_env["idp_name"]
         secret_name = maas_rbac_idp_env["secret_name"]
 
-        idp_session: UserTestSession | None = None
         admin_context = current_kube_context()
+        # Login creates the User. Build the session first so teardown can delete
+        # it when the admin restore after that login fails.
+        idp_session = UserTestSession(
+            idp_name=idp_name,
+            secret_name=secret_name,
+            username=username,
+            password=password,
+            original_user=original_user,
+            api_server_url=maas_api_server_url,
+            client=admin_client,
+        )
         try:
             wait_for_user_creation(
                 username=username,
@@ -442,24 +452,14 @@ def maas_free_user_session(
             LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
             restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
-            idp_session = UserTestSession(
-                idp_name=idp_name,
-                secret_name=secret_name,
-                username=username,
-                password=password,
-                original_user=original_user,
-                api_server_url=maas_api_server_url,
-                client=admin_client,
-            )
             LOGGER.info(f"MaaS RBAC: created FREE test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
             try:
                 restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
             finally:
-                if idp_session:
-                    LOGGER.info(f"MaaS RBAC: cleaning up FREE test IDP user '{idp_session.username}'")
-                    idp_session.cleanup()
+                LOGGER.info(f"MaaS RBAC: cleaning up FREE test IDP user '{idp_session.username}'")
+                idp_session.cleanup()
 
 
 @pytest.fixture(scope="session")
@@ -478,8 +478,18 @@ def maas_premium_user_session(
         idp_name = maas_rbac_idp_env["idp_name"]
         secret_name = maas_rbac_idp_env["secret_name"]
 
-        idp_session: UserTestSession | None = None
         admin_context = current_kube_context()
+        # Login creates the User. Build the session first so teardown can delete
+        # it when the admin restore after that login fails.
+        idp_session = UserTestSession(
+            idp_name=idp_name,
+            secret_name=secret_name,
+            username=username,
+            password=password,
+            original_user=original_user,
+            api_server_url=maas_api_server_url,
+            client=admin_client,
+        )
         try:
             wait_for_user_creation(
                 username=username,
@@ -490,24 +500,14 @@ def maas_premium_user_session(
             LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
             restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
-            idp_session = UserTestSession(
-                idp_name=idp_name,
-                secret_name=secret_name,
-                username=username,
-                password=password,
-                original_user=original_user,
-                api_server_url=maas_api_server_url,
-                client=admin_client,
-            )
             LOGGER.info(f"MaaS RBAC: created PREMIUM test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
             try:
                 restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
             finally:
-                if idp_session:
-                    LOGGER.info(f"MaaS RBAC: cleaning up PREMIUM test IDP user '{idp_session.username}'")
-                    idp_session.cleanup()
+                LOGGER.info(f"MaaS RBAC: cleaning up PREMIUM test IDP user '{idp_session.username}'")
+                idp_session.cleanup()
 
 
 @pytest.fixture(scope="session")

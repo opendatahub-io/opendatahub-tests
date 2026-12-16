@@ -598,7 +598,8 @@ def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
 
     ``oc whoami`` prints ``kube:admin``, and ``oc login -u kube:admin`` fails with
     ``username kube:admin is invalid for basic auth``. The admin credentials are
-    already stored on ``context_name``.
+    already stored on ``context_name``. A failed ``oc whoami`` before the switch
+    still selects that context.
 
     Args:
         context_name: Kubeconfig context captured before the test-user login.
@@ -607,7 +608,12 @@ def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
     Raises:
         RuntimeError: If the context switch fails or the resulting user differs.
     """
-    if current_oc_user() == expected_user:
+    try:
+        already_expected = current_oc_user() == expected_user
+    except RuntimeError as exc:
+        LOGGER.info(f"oc whoami failed before restoring '{context_name}': {exc}")
+        already_expected = False
+    if already_expected:
         LOGGER.info(f"oc is already '{expected_user}'")
         return
 
