@@ -14,7 +14,7 @@ from tests.model_serving.model_server.kserve.model_cache.utils import (
     verify_inference_on_each_predictor_pod,
 )
 from tests.model_serving.model_server.utils import verify_inference_response
-from utilities.constants import ModelCarImage, ModelFormat, ModelName, Protocols, RuntimeTemplates
+from utilities.constants import ModelCarImage, ModelFormat, Protocols, RuntimeTemplates
 from utilities.inference_utils import Inference
 from utilities.manifests.onnx import ONNX_RESNET50_INFERENCE_CONFIG
 
@@ -33,7 +33,7 @@ pytestmark = [
         pytest.param(
             {"name": f"{ModelFormat.ONNX}-model-cache-shared-pvc"},
             {
-                "name": f"{ModelName.MNIST}-runtime",
+                "name": f"{ModelFormat.ONNX}-runtime",
                 "template-name": RuntimeTemplates.MLSERVER,
                 "multi-model": False,
             },

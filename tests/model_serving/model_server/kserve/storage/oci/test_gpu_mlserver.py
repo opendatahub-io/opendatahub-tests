@@ -12,7 +12,6 @@ from utilities.constants import (
     KServeDeploymentType,
     ModelCarImage,
     ModelFormat,
-    ModelName,
     Protocols,
     RuntimeTemplates,
 )
@@ -34,7 +33,7 @@ pytestmark = [
         pytest.param(
             {"name": f"{ModelFormat.ONNX}-gpu-model-car"},
             {
-                "name": f"{ModelName.MNIST}-gpu-runtime",
+                "name": f"{ModelFormat.ONNX}-gpu-runtime",
                 "template-name": RuntimeTemplates.MLSERVER_CUDA,
                 "multi-model": False,
             },

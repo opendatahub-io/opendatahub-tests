@@ -3,7 +3,7 @@ from _pytest.fixtures import FixtureRequest
 
 from tests.model_serving.model_server.kserve.storage.utils import assert_isvc_oci_injected
 from tests.model_serving.model_server.utils import verify_inference_response
-from utilities.constants import KServeDeploymentType, ModelCarImage, ModelFormat, ModelName, Protocols, RuntimeTemplates
+from utilities.constants import KServeDeploymentType, ModelCarImage, ModelFormat, Protocols, RuntimeTemplates
 from utilities.inference_utils import Inference
 from utilities.infra import get_pods_by_isvc_label
 from utilities.manifests.onnx import ONNX_RESNET50_INFERENCE_CONFIG
@@ -15,7 +15,7 @@ from utilities.manifests.onnx import ONNX_RESNET50_INFERENCE_CONFIG
         pytest.param(
             {"name": f"{ModelFormat.ONNX}-model-car"},
             {
-                "name": f"{ModelName.MNIST}-runtime",
+                "name": f"{ModelFormat.ONNX}-runtime",
                 "template-name": RuntimeTemplates.MLSERVER,
                 "multi-model": False,
             },
@@ -30,7 +30,7 @@ from utilities.manifests.onnx import ONNX_RESNET50_INFERENCE_CONFIG
         pytest.param(
             {"name": f"{ModelFormat.ONNX}-model-car-connection"},
             {
-                "name": f"{ModelName.MNIST}-runtime",
+                "name": f"{ModelFormat.ONNX}-runtime",
                 "template-name": RuntimeTemplates.MLSERVER,
                 "multi-model": False,
             },

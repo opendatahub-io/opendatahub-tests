@@ -398,7 +398,6 @@ def auth_serving_runtime_fixture(
             **runtime_kwargs,
             template_name=RuntimeTemplates.MLSERVER,
             multi_model=False,
-            enable_grpc=False,
             teardown=teardown_resources,
         ) as model_runtime:
             yield model_runtime
