@@ -7,7 +7,6 @@ from kubernetes.dynamic import DynamicClient
 from ocp_resources.pod import Pod
 from ocp_resources.resource import NamespacedResource, Resource
 from ocp_resources.service_account import ServiceAccount
-from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutExpiredError
 
 from utilities.constants import Labels
@@ -39,12 +38,12 @@ class HardwareProfile(NamespacedResource):
 
 
 def resolve_notebook_image(admin_client: DynamicClient) -> str:
-    """Resolves the full image path for a minimal workbench notebook.
+    """Resolves the full image path for the Jupyter CPU (universal) workbench notebook.
 
     Resolves the image from the cluster ImageStream because operator CSV versions
     (for example ``2.25``) do not always match ImageStream tag names (for example
     ``2025.2``). Using the CSV version directly causes ImagePullBackOff on
-    references such as ``s2i-minimal-notebook:2.25``.
+    references such as ``jupyter-universal-notebook:2.25``.
 
     Args:
         admin_client: Cluster client for ImageStream and product version lookups.
@@ -59,9 +58,7 @@ def resolve_notebook_image(admin_client: DynamicClient) -> str:
         resolve_workbench_image,
     )
 
-    imagestream_name = (
-        "jupyter-minimal-notebook" if py_config.get("distribution") == "upstream" else "s2i-minimal-notebook"
-    )
+    imagestream_name = "jupyter-universal-notebook"
     return resolve_workbench_image(
         admin_client=admin_client,
         spec=WorkbenchImageSpec(

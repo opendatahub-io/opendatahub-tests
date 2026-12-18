@@ -235,14 +235,14 @@ class TestCustomImageValidation:
                     "name": "test-sdg-hub",
                 },
                 {
-                    "custom_image": WorkbenchesImages.JUPYTER_MINIMAL_CUDA,  # Placeholder - update with sdg_hub image
+                    "custom_image": WorkbenchesImages.JUPYTER_UNIVERSAL_CPU,  # Placeholder - update with sdg_hub image
                 },
                 ["sdg_hub"],
                 id="sdg_hub_image",
             ),
-            # Test Case: Data Science Notebook (Demonstration of Pattern Reusability)
-            # Image: Standard datascience workbench image
-            # Required Packages: numpy, pandas, matplotlib, scikit-learn
+            # Test Case: Jupyter CPU (universal) custom-image package verification
+            # Image: Jupyter CPU (universal) workbench image
+            # Required Packages: numpy, pandas, matplotlib
             # Purpose: Demonstrate test framework scalability with second image validation
             pytest.param(
                 {
@@ -257,10 +257,10 @@ class TestCustomImageValidation:
                     "name": "test-datascience",
                 },
                 {
-                    "custom_image": WorkbenchesImages.JUPYTER_MINIMAL_CUDA,
+                    "custom_image": WorkbenchesImages.JUPYTER_UNIVERSAL_CPU,
                 },
                 ["numpy", "pandas", "matplotlib"],
-                id="datascience_image",
+                id="universal_cpu_image",
             ),
         ],
         indirect=[

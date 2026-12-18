@@ -240,9 +240,7 @@ class WorkbenchImageBaseline:
 
 def get_workbench_image_specs() -> list[WorkbenchImageSpec]:
     """Return the IDE matrix for N-1 survival tests."""
-    is_upstream = py_config.get("distribution") == "upstream"
-    jupyter_imagestream = "jupyter-minimal-notebook" if is_upstream else "s2i-minimal-notebook"
-    datascience_imagestream = "jupyter-datascience-notebook" if is_upstream else "s2i-generic-data-science-notebook"
+    jupyter_imagestream = "jupyter-universal-notebook"
 
     return [
         WorkbenchImageSpec(
@@ -254,14 +252,14 @@ def get_workbench_image_specs() -> list[WorkbenchImageSpec]:
         ),
         WorkbenchImageSpec(
             ide="jupyter-elyra",
-            imagestream_name=datascience_imagestream,
+            imagestream_name=jupyter_imagestream,
             notebook_name="upgrade-n1-jupyter-elyra",
             baseline_prefix="jupyter-elyra",
             pvc_name="upgrade-n1-jupyter-elyra-storage",
         ),
         WorkbenchImageSpec(
             ide="code-server",
-            imagestream_name="code-server-notebook",
+            imagestream_name="code-server-minimal-notebook",
             notebook_name="upgrade-n1-codeserver",
             baseline_prefix="codeserver",
             pvc_name="upgrade-n1-codeserver-storage",
