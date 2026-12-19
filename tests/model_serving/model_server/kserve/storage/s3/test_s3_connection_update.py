@@ -119,9 +119,12 @@ class TestS3ConnectionUpdate:
             model_format=MINIO_INFERENCE_CONFIG["model-format"],
             runtime=mlserver_kserve_serving_runtime.name,
             model_version=MINIO_INFERENCE_CONFIG["model-version"],
+            model_env_variables=MODEL_ENV_VARIABLES,
             external_route=True,
             connections=unprivileged_minio_data_connection.name,
             connection_path=MINIO_INFERENCE_CONFIG["model-dir"],
+            wait=False,
+            wait_for_predictor_pods=False,
         ) as isvc:
             assert_isvc_s3_fully_injected(
                 client=unprivileged_client,
