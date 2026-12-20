@@ -61,6 +61,7 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     USAGE_LOGS_TENANCY_PROXY_DEPLOYMENT,
     USAGE_LOGS_TENANCY_PROXY_LOCAL_PORT,
     USAGE_LOGS_TENANCY_PROXY_PORT,
+    loki_usage_cache_write_tokens_query,
     loki_usage_cached_tokens_query,
     loki_usage_completion_tokens_query,
     loki_usage_prompt_tokens_query,
@@ -891,11 +892,12 @@ def get_loki_usage_totals(
 
 
 class TokenTypeTotals(NamedTuple):
-    """Prompt (input), completion (output), and cached token totals usage-logged for a model."""
+    """Prompt (input), completion (output), cached, and cache-write token totals usage-logged for a model."""
 
     prompt_tokens: int
     completion_tokens: int
     cached_tokens: int
+    cache_write_tokens: int
 
 
 def get_loki_usage_token_type_totals(
@@ -903,7 +905,7 @@ def get_loki_usage_token_type_totals(
     admin_token: str,
     model: str,
 ) -> TokenTypeTotals:
-    """Return the prompt/completion/cached token totals usage-logged for a model's successful responses."""
+    """Return the prompt/completion/cached/cache-write token totals usage-logged for a model's responses."""
     prompt_tokens_total = loki_query_value(
         query_response=query_loki_instant(
             http_session=http_session,
@@ -925,14 +927,23 @@ def get_loki_usage_token_type_totals(
             logql_query=loki_usage_cached_tokens_query(model=model),
         ),
     )
+    cache_write_tokens_total = loki_query_value(
+        query_response=query_loki_instant(
+            http_session=http_session,
+            admin_token=admin_token,
+            logql_query=loki_usage_cache_write_tokens_query(model=model),
+        ),
+    )
     LOGGER.info(
         f"Usage logs token types for model '{model}': prompt={prompt_tokens_total}, "
-        f"completion={completion_tokens_total}, cached={cached_tokens_total}"
+        f"completion={completion_tokens_total}, cached={cached_tokens_total}, "
+        f"cache_write={cache_write_tokens_total}"
     )
     return TokenTypeTotals(
         prompt_tokens=prompt_tokens_total,
         completion_tokens=completion_tokens_total,
         cached_tokens=cached_tokens_total,
+        cache_write_tokens=cache_write_tokens_total,
     )
 
 
@@ -945,7 +956,7 @@ def wait_for_loki_usage_token_type_totals(
     timeout: int = USAGE_LOGS_PROPAGATION_TIMEOUT,
     sleep: int = USAGE_LOGS_PROPAGATION_SLEEP,
 ) -> None:
-    """Wait until the Loki prompt/completion/cached token totals for a model reach the expected values.
+    """Wait until the Loki prompt/completion/cached/cache-write token totals for a model reach the expected values.
 
     Args:
         http_session: HTTP session used to query Loki.
@@ -1129,6 +1140,7 @@ class InferenceCallTotals:
     prompt_tokens: int
     completion_tokens: int
     cached_tokens: int
+    cache_write_tokens: int
 
 
 def send_non_streaming_inference_calls(
@@ -1170,6 +1182,7 @@ def send_non_streaming_inference_calls(
     prompt_tokens_total = 0
     completion_tokens_total = 0
     cached_tokens_total = 0
+    cache_write_tokens_total = 0
 
     extra_kwargs = {"prompt_text": prompt_text} if prompt_text is not None else {}
 
@@ -1202,6 +1215,7 @@ def send_non_streaming_inference_calls(
         prompt_tokens_total += token_breakdown.prompt_tokens
         completion_tokens_total += token_breakdown.completion_tokens
         cached_tokens_total += token_breakdown.cached_tokens
+        cache_write_tokens_total += token_breakdown.cache_write_tokens
 
         successful_calls += 1
 
@@ -1212,4 +1226,5 @@ def send_non_streaming_inference_calls(
         prompt_tokens=prompt_tokens_total,
         completion_tokens=completion_tokens_total,
         cached_tokens=cached_tokens_total,
+        cache_write_tokens=cache_write_tokens_total,
     )

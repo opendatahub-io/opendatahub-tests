@@ -1,5 +1,7 @@
 """Constants for MaaS observability integration tests."""
 
+import uuid
+
 MAAS_CONFIG_NAME: str = "default"
 
 LIMITADOR_SERVICE_MONITOR_NAME: str = "limitador-metrics"
@@ -83,6 +85,18 @@ USAGE_LOGS_CACHE_HIT_PROMPT: str = (
     "This is a fixed, repeated prompt used by the MaaS usage-logs tests to deterministically "
     "trigger a vLLM automatic prefix-cache hit on the second and later identical inference calls. "
 ) * 4
+
+
+def build_cache_hit_prompt() -> str:
+    """Build a prompt unique to one test, so its first call is a cache miss that writes new cache blocks.
+
+    A random nonce at the very start changes every block's prefix hash, so blocks cached by an earlier
+    test (or run) on the same vLLM pod cannot be reused. The first call then reports
+    usage.prompt_tokens_details.created_cache_tokens > 0, and identical later calls report cached_tokens > 0.
+    """
+    return f"[{uuid.uuid4().hex}] {USAGE_LOGS_CACHE_HIT_PROMPT}"
+
+
 # Token quota of the dedicated rate-limit subscription: small enough to be exhausted within a
 # few inference calls, so the gateway starts rejecting requests with HTTP 429.
 USAGE_LOGS_RATE_LIMIT_TOKENS_PER_MINUTE: int = 16
@@ -146,6 +160,11 @@ def loki_usage_completion_tokens_query(model: str) -> str:
 def loki_usage_cached_tokens_query(model: str) -> str:
     """Build a LogQL query summing usage-logged cached (prefix-reuse) tokens for a model's successful responses."""
     return _loki_usage_token_field_query(model=model, field_name="tokens_cached")
+
+
+def loki_usage_cache_write_tokens_query(model: str) -> str:
+    """Build a LogQL query summing usage-logged cache-write tokens for a model's successful responses."""
+    return _loki_usage_token_field_query(model=model, field_name="tokens_cache_write")
 
 
 def _loki_usage_token_field_query(model: str, field_name: str) -> str:
