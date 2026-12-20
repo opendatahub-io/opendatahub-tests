@@ -748,6 +748,7 @@ def maas_inference_service_tinyllama(
 
 @pytest.fixture(scope="class")
 def maas_inference_service_tinyllama_modelcar(
+    request: FixtureRequest,
     admin_client: DynamicClient,
     maas_unprivileged_model_namespace: Namespace,
     maas_gateway_api: None,
@@ -757,14 +758,22 @@ def maas_inference_service_tinyllama_modelcar(
     TinyLlama modelcar-backed LLMInferenceService wired through MaaS for tests.
 
     Deploys from the public quay.io OCI modelcar, so no S3 bucket or AWS credentials are required.
+    Runs SharedImages.VLLM_CPU unless indirect parametrization passes {"csv_image_name": ...}, in which
+    case the image is taken from the operator CSV's relatedImages, so it is mirrored with the product.
     """
+    container_image = SharedImages.VLLM_CPU
+    if csv_image_name := getattr(request, "param", {}).get("csv_image_name"):
+        csv_images_by_name: dict[str, str] = request.getfixturevalue("csv_images_by_name")
+        if csv_image_name not in csv_images_by_name:
+            pytest.fail(f"Image {csv_image_name!r} not found in the operator CSV relatedImages")
+        container_image = csv_images_by_name[csv_image_name]
     with (
         create_llmisvc(
             client=admin_client,
             name=generate_random_name(prefix="llm-oci-tinyllama"),
             namespace=maas_unprivileged_model_namespace.name,
             storage_uri=ModelStorage.OCI.TINYLLAMA,
-            container_image=SharedImages.VLLM_CPU,
+            container_image=container_image,
             container_resources={
                 "limits": {"cpu": "2", "memory": "12Gi"},
                 "requests": {"cpu": "1", "memory": "8Gi"},

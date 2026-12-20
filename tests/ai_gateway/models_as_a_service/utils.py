@@ -670,6 +670,7 @@ class StreamingUsage(NamedTuple):
     prompt_tokens: int
     completion_tokens: int
     cached_tokens: int
+    cache_write_tokens: int
 
 
 def verify_streaming_chat_completions(
@@ -734,6 +735,7 @@ def verify_streaming_chat_completions(
     usage_prompt_tokens: int | None = None
     usage_completion_tokens: int | None = None
     usage_cached_tokens = 0
+    usage_cache_write_tokens = 0
     done_received = False
 
     with request_session_http.post(
@@ -791,10 +793,14 @@ def verify_streaming_chat_completions(
                     if isinstance(cached_tokens, int):
                         usage_cached_tokens = cached_tokens
 
+                    created_cache_tokens = prompt_tokens_details.get("created_cache_tokens")
+                    if isinstance(created_cache_tokens, int):
+                        usage_cache_write_tokens = created_cache_tokens
+
     LOGGER.info(
         f"{log_prefix}: streaming model={streamed_model!r} total_tokens={usage_total_tokens} "
         f"prompt_tokens={usage_prompt_tokens} completion_tokens={usage_completion_tokens} "
-        f"cached_tokens={usage_cached_tokens}"
+        f"cached_tokens={usage_cached_tokens} cache_write_tokens={usage_cache_write_tokens}"
     )
 
     assert done_received, "Streaming response ended without a [DONE] event"
@@ -815,6 +821,7 @@ def verify_streaming_chat_completions(
         prompt_tokens=usage_prompt_tokens,
         completion_tokens=usage_completion_tokens,
         cached_tokens=usage_cached_tokens,
+        cache_write_tokens=usage_cache_write_tokens,
     )
 
 
@@ -998,20 +1005,23 @@ def get_total_tokens(resp: Response, *, fail_if_missing: bool = False) -> int | 
 
 
 class TokenUsageBreakdown(NamedTuple):
-    """Prompt (input), completion (output), and cached token counts from a response's usage object."""
+    """Prompt (input), completion (output), cached, and cache-write token counts from a response's usage object."""
 
     prompt_tokens: int
     completion_tokens: int
     cached_tokens: int
+    cache_write_tokens: int
 
 
 def get_token_usage_breakdown(resp: Response, *, fail_if_missing: bool = False) -> TokenUsageBreakdown | None:
-    """Extract prompt, completion, and cached token usage from a MaaS response's JSON body.
+    """Extract prompt, completion, cached, and cache-write token usage from a MaaS response's JSON body.
 
     cached_tokens comes from usage.prompt_tokens_details.cached_tokens, which the upstream model
     only reports when prompt-tokens-details reporting is enabled on the server; it defaults to 0
     when that field is absent, matching the MaaS gateway's own fallback for the Loki
-    tokens_cached usage-log field.
+    tokens_cached usage-log field. cache_write_tokens likewise comes from
+    usage.prompt_tokens_details.created_cache_tokens and defaults to 0, matching the gateway's
+    fallback for the tokens_cache_write usage-log field.
 
     Args:
         resp: HTTP response returned by a MaaS inference endpoint.
@@ -1069,10 +1079,17 @@ def get_token_usage_breakdown(resp: Response, *, fail_if_missing: bool = False) 
         if isinstance(cached_value, int):
             cached_tokens = cached_value
 
+    cache_write_tokens = 0
+    if isinstance(prompt_tokens_details, dict):
+        cache_write_value = prompt_tokens_details.get("created_cache_tokens")
+        if isinstance(cache_write_value, int):
+            cache_write_tokens = cache_write_value
+
     return TokenUsageBreakdown(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         cached_tokens=cached_tokens,
+        cache_write_tokens=cache_write_tokens,
     )
 
 
