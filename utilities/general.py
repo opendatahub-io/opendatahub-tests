@@ -650,5 +650,5 @@ def collect_pod_information(pod: Pod) -> None:
                     fd.write(logs)
             except ApiException, HTTPError, OSError:
                 LOGGER.warning(f"For pod: {pod.name} container: {container} log collection failed.")
-    except Exception:  # noqa: BLE001
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.warning(f"For pod: {pod.name} information gathering failed.")

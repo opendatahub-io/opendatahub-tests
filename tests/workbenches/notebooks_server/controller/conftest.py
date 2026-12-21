@@ -268,7 +268,7 @@ def notebook_pod(
     except (TimeoutError, TimeoutExpiredError) as e:
         try:
             pod_exists = notebook_pod.exists
-        except Exception as exists_error:  # noqa: BLE001
+        except Exception as exists_error:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to verify pod existence after timeout: {exists_error}")
             pod_exists = False
 
@@ -276,12 +276,12 @@ def notebook_pod(
             # Collect pod information for debugging purposes (YAML + logs saved to must-gather dir)
             try:
                 collect_pod_information(notebook_pod)
-            except Exception as collect_error:  # noqa: BLE001
+            except Exception as collect_error:  # ruff: ignore[catch-exception-or-base-exception]
                 LOGGER.warning(f"Failed to collect pod artifacts: {collect_error}")
 
             try:
                 pod_diagnostics = _collect_notebook_pod_diagnostics(notebook_pod=notebook_pod)
-            except Exception as diagnostics_error:  # noqa: BLE001
+            except Exception as diagnostics_error:  # ruff: ignore[catch-exception-or-base-exception]
                 pod_diagnostics = f"<failed to collect pod diagnostics: {diagnostics_error}>"
 
             raise AssertionError(

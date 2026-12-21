@@ -174,7 +174,7 @@ def deploy_aitenant_best_effort(
             if teardown:
                 try:
                     delete_timed_out = not aitenant.delete(wait=True, timeout=AITENANT_DELETE_TIMEOUT)
-                except Exception as error:  # noqa: BLE001 - teardown stays best-effort
+                except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - teardown stays best-effort
                     LOGGER.warning(f"failed to delete AITenant {cr_namespace}/{aitenant_name}: {error}")
                     delete_timed_out = False
                 if delete_timed_out:
@@ -188,7 +188,7 @@ def deploy_aitenant_best_effort(
                             patches={aitenant: {"metadata": {"finalizers": []}}},
                         ).update()
                         aitenant.wait_deleted(timeout=60)
-                    except Exception as error:  # noqa: BLE001 - teardown stays best-effort
+                    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - teardown stays best-effort
                         LOGGER.warning(
                             f"failed to clear the finalizer/delete AITenant {cr_namespace}/{aitenant_name}: {error}"
                         )
@@ -200,7 +200,7 @@ def deploy_aitenant_best_effort(
                     if tenant_namespace.exists:
                         tenant_namespace.delete(wait=False)
                         LOGGER.info(f"Deleted tenant namespace '{tenant_namespace.name}'")
-                except Exception as error:  # noqa: BLE001 - teardown stays best-effort
+                except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - teardown stays best-effort
                     LOGGER.warning(
                         f"failed to delete tenant namespace of AITenant {cr_namespace}/{aitenant_name}: {error}"
                     )
@@ -673,7 +673,7 @@ def record_tenant_external_model_evidence(admin_client: DynamicClient) -> dict[s
     def _safe(func: Callable[[], Any], default: Any) -> Any:
         try:
             return func()
-        except Exception as exc:  # noqa: BLE001 - evidence is best effort
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - evidence is best effort
             LOGGER.warning(f"evidence lookup failed: {exc}")
             return default
 
@@ -2026,7 +2026,7 @@ def revoke_tenant_api_key(
         assert response.status_code in (200, 202, 204), (
             f"failed to revoke API key {key_id} on tenant maas-api {tenant['maas_api_url']}: {response.status_code}"
         )
-    except Exception as exc:  # noqa: BLE001 - teardown must not mask test failures
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - teardown must not mask test failures
         LOGGER.warning(f"best-effort API key revocation failed for key {key_id}", error_type=type(exc).__name__)
 
 
@@ -3021,7 +3021,7 @@ def serve_in_default_tenant(
                     key_id=str(key_id),
                     ocp_user_token=ocp_token,
                 )
-            except Exception as error:  # noqa: BLE001 - teardown stays best-effort
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - teardown stays best-effort
                 LOGGER.warning(f"failed to revoke default-tenant API key {key_id}: {error}")
                 return
             if revoke_response.status_code not in (200, 202, 204):

@@ -548,7 +548,7 @@ def vector_store(
                 try:
                     ogx_client.vector_stores.delete(vector_store_id=vector_store.id)
                     LOGGER.info(f"Deleted vector store {vector_store.id} after failed document ingestion")
-                except Exception as del_exc:  # noqa: BLE001
+                except Exception as del_exc:  # ruff: ignore[catch-exception-or-base-exception]
                     LOGGER.warning(f"Failed to delete vector store {vector_store.id} after ingestion error: {del_exc}")
                 raise
 
@@ -558,7 +558,7 @@ def vector_store(
         try:
             ogx_client.vector_stores.delete(vector_store_id=vector_store.id)
             LOGGER.info(f"Deleted vector store {vector_store.id}")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to delete vector store {vector_store.id}: {e}")
 
 

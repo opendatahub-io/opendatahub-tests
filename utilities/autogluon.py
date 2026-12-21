@@ -142,7 +142,7 @@ def _get_inference_tls_verify(client: DynamicClient | None = None) -> bool | str
             ca_bundle = get_ca_bundle(client=client)
             if ca_bundle:
                 return ca_bundle
-        except Exception as ex:  # noqa: BLE001
+        except Exception as ex:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning("Failed to resolve OpenShift CA bundle for AutoGluon inference", error=str(ex))
 
     LOGGER.info(

@@ -256,7 +256,7 @@ def _processor_rollout(
                 if generation > generations[deployment]:
                     editor.restore()
                     _wait_for_processor_rollout(deployment=deployment, previous_generation=generation)
-            except Exception as error:  # noqa: BLE001 -- attempt all restorations and preserve the primary error
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] -- attempt all restorations and preserve the primary error
                 cleanup_errors.append(error)
         if cleanup_errors:
             if primary_error is not None:
