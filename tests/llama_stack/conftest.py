@@ -303,6 +303,19 @@ def skip_llama_stack_if_not_supported_openshift_version(
         pytest.skip(reason=message)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def skip_llama_stack_if_no_gpu_available(gpu_count_on_cluster: int) -> None:
+    """Skip llama-stack tests if no GPUs are available on the cluster.
+
+    LlamaStack distributions require GPU resources. Without GPUs the distribution
+    never reaches READY status, causing a 600s timeout instead of a clean skip.
+    """
+    if gpu_count_on_cluster == 0:
+        message = "Skipping llama-stack tests, no GPUs available on the cluster"
+        LOGGER.info(message)
+        pytest.skip(reason=message)
+
+
 @pytest.fixture(scope="class")
 def unprivileged_llama_stack_distribution_deployment(
     unprivileged_client: DynamicClient,
