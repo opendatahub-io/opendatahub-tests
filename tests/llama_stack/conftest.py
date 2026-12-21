@@ -71,6 +71,13 @@ def llama_stack_server_config(
         - VLLM_API_TOKEN: API token for VLLM service
         - VLLM_URL: URL for VLLM service endpoint
         - VLLM_TLS_VERIFY: TLS verification setting (defaults to "false")
+        - VLLM_MAX_TOKENS: Maximum tokens for VLLM inference
+        - EMBEDDING_MODEL: Model identifier for embeddings
+        - EMBEDDING_PROVIDER_MODEL_ID: Provider model id for embeddings
+        - VLLM_EMBEDDING_URL: URL for VLLM embedding service endpoint
+        - VLLM_EMBEDDING_API_TOKEN: API token for VLLM embedding service
+        - VLLM_EMBEDDING_MAX_TOKENS: Maximum tokens for VLLM embeddings
+        - VLLM_EMBEDDING_TLS_VERIFY: TLS verification for embeddings (defaults to "false")
         - FMS_ORCHESTRATOR_URL: FMS orchestrator service URL
         - Vector I/O provider specific variables (deployed via factory):
           * For "milvus": MILVUS_DB_PATH
@@ -81,6 +88,15 @@ def llama_stack_server_config(
         - inference_model: Override for INFERENCE_MODEL environment variable
         - vllm_api_token: Override for VLLM_API_TOKEN environment variable
         - vllm_url_fixture: Fixture name to get VLLM URL from
+        - vllm_max_tokens: Override for VLLM_MAX_TOKENS environment variable
+        - vllm_tls_verify: Override for VLLM_TLS_VERIFY environment variable
+        - embedding_model: Override for EMBEDDING_MODEL environment variable
+        - embedding_provider_model_id: Override for EMBEDDING_PROVIDER_MODEL_ID environment variable
+        - vllm_embedding_url: Override for VLLM_EMBEDDING_URL environment variable
+        - vllm_embedding_url_fixture: Fixture name to get VLLM embedding URL from
+        - vllm_embedding_api_token: Override for VLLM_EMBEDDING_API_TOKEN environment variable
+        - vllm_embedding_max_tokens: Override for VLLM_EMBEDDING_MAX_TOKENS environment variable
+        - vllm_embedding_tls_verify: Override for VLLM_EMBEDDING_TLS_VERIFY environment variable
         - fms_orchestrator_url_fixture: Fixture name to get FMS orchestrator URL from
         - vector_io_provider: Vector I/O provider type ("milvus" or "milvus-remote")
         - llama_stack_storage_size: Storage size for the deployment
@@ -119,7 +135,62 @@ def llama_stack_server_config(
     env_vars.append({"name": "VLLM_URL", "value": vllm_url})
 
     # VLLM_TLS_VERIFY
-    env_vars.append({"name": "VLLM_TLS_VERIFY", "value": "false"})
+    if params.get("vllm_tls_verify"):
+        vllm_tls_verify = str(params.get("vllm_tls_verify"))
+    else:
+        vllm_tls_verify = os.getenv("LLS_CORE_VLLM_TLS_VERIFY", "false")
+    env_vars.append({"name": "VLLM_TLS_VERIFY", "value": vllm_tls_verify})
+
+    # VLLM_MAX_TOKENS
+    if params.get("vllm_max_tokens"):
+        vllm_max_tokens = str(params.get("vllm_max_tokens"))
+    else:
+        vllm_max_tokens = os.getenv("LLS_CORE_VLLM_MAX_TOKENS", "")
+    env_vars.append({"name": "VLLM_MAX_TOKENS", "value": vllm_max_tokens})
+
+    # EMBEDDING_MODEL
+    if params.get("embedding_model"):
+        embedding_model = str(params.get("embedding_model"))
+    else:
+        embedding_model = os.getenv("LLS_CORE_EMBEDDING_MODEL", "")
+    env_vars.append({"name": "EMBEDDING_MODEL", "value": embedding_model})
+
+    # EMBEDDING_PROVIDER_MODEL_ID
+    if params.get("embedding_provider_model_id"):
+        embedding_provider_model_id = str(params.get("embedding_provider_model_id"))
+    else:
+        embedding_provider_model_id = os.getenv("LLS_CORE_EMBEDDING_PROVIDER_MODEL_ID", "")
+    env_vars.append({"name": "EMBEDDING_PROVIDER_MODEL_ID", "value": embedding_provider_model_id})
+
+    # VLLM_EMBEDDING_URL
+    if params.get("vllm_embedding_url_fixture"):
+        vllm_embedding_url = str(request.getfixturevalue(argname=params.get("vllm_embedding_url_fixture")))
+    elif params.get("vllm_embedding_url"):
+        vllm_embedding_url = str(params.get("vllm_embedding_url"))
+    else:
+        vllm_embedding_url = os.getenv("LLS_CORE_VLLM_EMBEDDING_URL", "")
+    env_vars.append({"name": "VLLM_EMBEDDING_URL", "value": vllm_embedding_url})
+
+    # VLLM_EMBEDDING_API_TOKEN
+    if params.get("vllm_embedding_api_token"):
+        vllm_embedding_api_token = str(params.get("vllm_embedding_api_token"))
+    else:
+        vllm_embedding_api_token = os.getenv("LLS_CORE_VLLM_EMBEDDING_API_TOKEN", "")
+    env_vars.append({"name": "VLLM_EMBEDDING_API_TOKEN", "value": vllm_embedding_api_token})
+
+    # VLLM_EMBEDDING_MAX_TOKENS
+    if params.get("vllm_embedding_max_tokens"):
+        vllm_embedding_max_tokens = str(params.get("vllm_embedding_max_tokens"))
+    else:
+        vllm_embedding_max_tokens = os.getenv("LLS_CORE_VLLM_EMBEDDING_MAX_TOKENS", "")
+    env_vars.append({"name": "VLLM_EMBEDDING_MAX_TOKENS", "value": vllm_embedding_max_tokens})
+
+    # VLLM_EMBEDDING_TLS_VERIFY
+    if params.get("vllm_embedding_tls_verify"):
+        vllm_embedding_tls_verify = str(params.get("vllm_embedding_tls_verify"))
+    else:
+        vllm_embedding_tls_verify = os.getenv("LLS_CORE_VLLM_EMBEDDING_TLS_VERIFY", "false")
+    env_vars.append({"name": "VLLM_EMBEDDING_TLS_VERIFY", "value": vllm_embedding_tls_verify})
 
     # FMS_ORCHESTRATOR_URL
     if params.get("fms_orchestrator_url_fixture"):
