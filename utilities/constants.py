@@ -72,7 +72,6 @@ class RuntimeTemplates:
     TGIS_GRPC_SERVING: str = "tgis-grpc-serving-template"
     VLLM_CUDA: str = "vllm-cuda-runtime-template"
     VLLM_ROCM: str = "vllm-rocm-runtime-template"
-    VLLM_GAUDI: str = "vllm-gaudi-runtime-template"
     VLLM_SPYRE: str = "vllm-spyre-x86-runtime-template"
     VLLM_CPU_x86: str = "vllm-cpu-x86-runtime-template"
     MLSERVER_GRPC: str = "mlserver-grpc-runtime-template"
@@ -122,10 +121,9 @@ class HTTPRequest:
 class AcceleratorType:
     NVIDIA: str = "nvidia"
     AMD: str = "amd"
-    GAUDI: str = "gaudi"
     SPYRE: str = "spyre"
     CPU_x86: str = "cpu_x86"
-    SUPPORTED_LISTS: list[str] = [NVIDIA, AMD, GAUDI, SPYRE, CPU_x86]  # noqa: RUF012
+    SUPPORTED_LISTS: list[str] = [NVIDIA, AMD, SPYRE, CPU_x86]  # noqa: RUF012
 
 
 class ApiGroups:
@@ -352,6 +350,36 @@ class MinIo:
         IMAGE = (
             "quay.io/opendatahub/openvino_model_server@sha256:"
             "564664371d3a21b9e732a5c1b4b40bacad714a5144c0a9aaf675baec4a04b148"  # pragma: allowlist secret
+        )
+
+
+class SeaweedFs:
+    """SeaweedFS S3-compatible storage settings, used as a vanilla MinIO replacement in tests."""
+
+    class Metadata:
+        NAME: str = "seaweedfs"
+        DEFAULT_PORT: int = 8333
+        FILER_PORT: int = 8888
+        FILER_GRPC_PORT: int = 18888
+
+    class Credentials:
+        ACCESS_KEY_VALUE: str = "THEACCESSKEY"
+        SECRET_KEY_VALUE: str = "THESECRETKEY"
+
+    class Buckets:
+        MODELMESH_EXAMPLE_MODELS: str = "modelmesh-example-models"
+
+    class PodConfig:
+        IMAGE: str = (
+            "ghcr.io/chrislusf/seaweedfs@sha256:6620371e8af8282056685c652d4637265698c9e2c2d59f9594e6ac333ad6c634"
+        )
+        ARGS: tuple[str, ...] = (
+            "server",
+            "-dir=/tmp",
+            "-s3",
+            "-iam",
+            "-filer",
+            "-master.volumePreallocate=false",
         )
 
 

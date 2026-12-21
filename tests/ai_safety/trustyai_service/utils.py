@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from kubernetes.dynamic import DynamicClient
+from kubernetes.dynamic.exceptions import NotFoundError
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.deployment import Deployment
 from ocp_resources.namespace import Namespace
@@ -18,9 +19,10 @@ from ocp_resources.role_binding import RoleBinding
 from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
+from ocp_resources.route import Route
 from ocp_resources.trustyai_service import TrustyAIService
 from simple_logger.logger import get_logger
-from timeout_sampler import TimeoutSampler
+from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 from utilities.constants import MARIA_DB_IMAGE, Timeout, TRUSTYAI_SERVICE_NAME
 from timeout_sampler import retry
 
@@ -345,6 +347,114 @@ def validate_trustyai_service_db_conn_failure(
                     )
                 return True
     return False
+
+
+def wait_for_trustyai_service_ready(
+    client: DynamicClient,
+    namespace: str,
+    name: str = TRUSTYAI_SERVICE_NAME,
+    timeout: int = Timeout.TIMEOUT_10MIN,
+) -> None:
+    """Wait for the TrustyAI service Deployment and its Route to serve traffic.
+
+    Post-upgrade tests reference the TrustyAIService created before the upgrade
+    instead of creating it, so the operator can still be rolling out the
+    Deployment and the Route when the first test runs.
+
+    Args:
+        client: The Kubernetes dynamic client.
+        namespace: Namespace of the TrustyAI service.
+        name: Name of the TrustyAI service, its Deployment and its Route.
+        timeout: Seconds to wait for both to be ready.
+
+    Raises:
+        TimeoutExpiredError: if the Deployment is not serving a ready replica or
+            the Route is not admitted within `timeout`. The message lists the
+            Deployment status and the pods' container states.
+    """
+    deployment = Deployment(client=client, namespace=namespace, name=name)
+    route = Route(client=client, namespace=namespace, name=name)
+    last_state: dict[str, Any] = {}
+
+    def _deployment_ready() -> bool:
+        deployment_instance = deployment.instance.to_dict()
+        status = deployment_instance.get("status") or {}
+        spec_replicas = deployment_instance.get("spec", {}).get("replicas")
+        replicas = 1 if spec_replicas is None else spec_replicas
+        generation = (deployment_instance.get("metadata") or {}).get("generation", 0)
+        last_state["deployment"] = (
+            f"observedGeneration={status.get('observedGeneration')} generation={generation} "
+            f"readyReplicas={status.get('readyReplicas')} specReplicas={replicas}"
+        )
+        return status.get("observedGeneration", 0) >= generation and status.get("readyReplicas", 0) >= replicas
+
+    def _route_admitted() -> bool:
+        route_status = route.instance.to_dict().get("status") or {}
+        ingresses = route_status.get("ingress") or []
+        last_state["route"] = f"host={ingresses[0].get('host') if ingresses else None} ingresses={len(ingresses)}"
+        return any(
+            condition.get("type") == "Admitted" and condition.get("status") == "True"
+            for ingress in ingresses
+            for condition in ingress.get("conditions") or []
+        )
+
+    try:
+        for is_ready in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: _deployment_ready() and _route_admitted(),
+            exceptions_dict={NotFoundError: []},
+        ):
+            if is_ready:
+                LOGGER.info(f"TrustyAI service {namespace}/{name} Deployment and Route are ready")
+                return
+    except TimeoutExpiredError:
+        raise TimeoutExpiredError(
+            f"TrustyAI service {namespace}/{name} Deployment and Route were not ready within {timeout}s: "
+            f"{last_state or 'neither resource was observed'}; "
+            f"pods: {_trustyai_pod_state_summary(client=client, namespace=namespace, name=name)}"
+        ) from None
+
+
+def _trustyai_pod_state_summary(client: DynamicClient, namespace: str, name: str) -> str:
+    """Describe the TrustyAI service pods for a failure message.
+
+    Diagnostics are best-effort: this runs while readiness has already failed, so
+    an API error is reported in the returned text instead of masking the failure.
+
+    Args:
+        client: The Kubernetes dynamic client.
+        namespace: Namespace of the TrustyAI service.
+        name: Name of the TrustyAI service and its Deployment.
+
+    Returns:
+        One entry per pod with its phase and the state of each container.
+    """
+    try:
+        pods = list(
+            Pod.get(dyn_client=client, namespace=namespace, label_selector=f"app.kubernetes.io/instance={name}")
+        )
+        if not pods:
+            return "no TrustyAI service pods found"
+
+        summary = []
+        for pod in pods:
+            pod_status = pod.instance.to_dict().get("status") or {}
+            containers = []
+            for container_status in pod_status.get("containerStatuses") or []:
+                state = container_status.get("state") or {}
+                state_name = next(iter(state), "unknown")
+                state_detail = state.get(state_name) or {}
+                reason = state_detail.get("reason") or state_detail.get("message") or ""
+                containers.append(
+                    f"{container_status.get('name')}={state_name}"
+                    f"{f'/{reason}' if reason else ''}"
+                    f"(ready={container_status.get('ready')}, restarts={container_status.get('restartCount')})"
+                )
+            summary.append(f"{pod.name} phase={pod_status.get('phase')} [{' '.join(containers) or 'no containers'}]")
+        return "; ".join(summary)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the readiness failure
+        return f"pod state unavailable ({type(exc).__name__}: {exc})"
 
 
 @contextmanager

@@ -31,9 +31,9 @@ from model_registry.types import RegisteredModel
 from model_registry import ModelRegistry as ModelRegistryClient
 
 from utilities.infra import create_ns
-from utilities.constants import OCIRegistry, MinIo, Protocols, Labels, ApiGroups
+from utilities.constants import OCIRegistry, Protocols, Labels, ApiGroups, SeaweedFs
 from utilities.general import b64_encoded_string
-from tests.ai_hub.async_job.utils import upload_test_model_to_minio_from_image
+from tests.ai_hub.async_job.utils import upload_test_model_to_s3_from_image
 from tests.ai_hub.utils import get_mr_service_by_label, get_endpoint_from_mr_service
 from tests.ai_hub.async_job.constants import REPO_NAME
 from utilities.general import get_s3_secret_dict
@@ -43,24 +43,22 @@ from utilities.general import get_s3_secret_dict
 def s3_secret_for_async_job(
     admin_client: DynamicClient,
     service_account: ServiceAccount,
-    minio_service: Service,
+    seaweedfs_service: Service,
 ) -> Generator[Secret, Any, Any]:
     """Create S3 data connection for async upload job"""
-    # Construct MinIO endpoint from service
-    minio_endpoint = (
-        f"http://{minio_service.name}.{minio_service.namespace}.svc.cluster.local:{MinIo.Metadata.DEFAULT_PORT}"
-    )
+    s3_host = f"{seaweedfs_service.name}.{seaweedfs_service.namespace}.svc.cluster.local"
+    s3_endpoint = f"http://{s3_host}:{SeaweedFs.Metadata.DEFAULT_PORT}"
 
     with Secret(
         client=admin_client,
         name=f"async-job-s3-connection-{shortuuid.uuid().lower()}",
         namespace=service_account.namespace,
         data_dict=get_s3_secret_dict(
-            aws_access_key=MinIo.Credentials.ACCESS_KEY_VALUE,
-            aws_secret_access_key=MinIo.Credentials.SECRET_KEY_VALUE,
-            aws_s3_bucket=MinIo.Buckets.MODELMESH_EXAMPLE_MODELS,
-            aws_s3_endpoint=minio_endpoint,
-            aws_default_region="us-east-1",  # Default region for MinIO
+            aws_access_key=SeaweedFs.Credentials.ACCESS_KEY_VALUE,
+            aws_secret_access_key=SeaweedFs.Credentials.SECRET_KEY_VALUE,
+            aws_s3_bucket=SeaweedFs.Buckets.MODELMESH_EXAMPLE_MODELS,
+            aws_s3_endpoint=s3_endpoint,
+            aws_default_region="us-east-1",
         ),
         label={
             Labels.OpenDataHub.DASHBOARD: "true",
@@ -273,19 +271,39 @@ def oci_namespace(admin_client: DynamicClient) -> Generator[Namespace, Any, Any]
 
 
 @pytest.fixture(scope="class")
-def oci_registry_pod_with_minio(
+def oci_registry_s3_credentials_secret(
+    admin_client: DynamicClient,
+    oci_namespace: Namespace,
+) -> Generator[Secret, Any, Any]:
+    """S3 credentials for the OCI registry in its namespace."""
+    with Secret(
+        client=admin_client,
+        name="oci-registry-s3-credentials",
+        namespace=oci_namespace.name,
+        string_data={
+            "AWS_ACCESS_KEY_ID": SeaweedFs.Credentials.ACCESS_KEY_VALUE,
+            "AWS_SECRET_ACCESS_KEY": SeaweedFs.Credentials.SECRET_KEY_VALUE,
+        },
+    ) as secret:
+        yield secret
+
+
+@pytest.fixture(scope="class")
+def oci_registry_pod_with_s3(
     request: FixtureRequest,
     admin_client: DynamicClient,
     oci_namespace: Namespace,
-    minio_service: Service,
+    seaweedfs_service: Service,
+    oci_registry_s3_credentials_secret: Secret,
 ) -> Generator[Pod, Any, Any]:
+    """Run an OCI registry backed by SeaweedFS S3 storage."""
     pod_labels = {Labels.Openshift.APP: OCIRegistry.Metadata.NAME}
 
     if labels := request.param.get("labels"):
         pod_labels.update(labels)
 
-    minio_fqdn = f"{minio_service.name}.{minio_service.namespace}.svc.cluster.local"
-    minio_endpoint = f"{minio_fqdn}:{MinIo.Metadata.DEFAULT_PORT}"
+    s3_fqdn = f"{seaweedfs_service.name}.{seaweedfs_service.namespace}.svc.cluster.local"
+    s3_endpoint = f"{s3_fqdn}:{SeaweedFs.Metadata.DEFAULT_PORT}"
 
     with Pod(
         client=admin_client,
@@ -300,11 +318,27 @@ def oci_registry_pod_with_minio(
                         "name": "ZOT_STORAGE_STORAGEDRIVER_ROOTDIRECTORY",
                         "value": OCIRegistry.Storage.STORAGE_DRIVER_ROOT_DIRECTORY,
                     },
-                    {"name": "ZOT_STORAGE_STORAGEDRIVER_BUCKET", "value": MinIo.Buckets.MODELMESH_EXAMPLE_MODELS},
+                    {"name": "ZOT_STORAGE_STORAGEDRIVER_BUCKET", "value": SeaweedFs.Buckets.MODELMESH_EXAMPLE_MODELS},
                     {"name": "ZOT_STORAGE_STORAGEDRIVER_REGION", "value": OCIRegistry.Storage.STORAGE_DRIVER_REGION},
-                    {"name": "ZOT_STORAGE_STORAGEDRIVER_REGIONENDPOINT", "value": f"http://{minio_endpoint}"},
-                    {"name": "ZOT_STORAGE_STORAGEDRIVER_ACCESSKEY", "value": MinIo.Credentials.ACCESS_KEY_VALUE},
-                    {"name": "ZOT_STORAGE_STORAGEDRIVER_SECRETKEY", "value": MinIo.Credentials.SECRET_KEY_VALUE},
+                    {"name": "ZOT_STORAGE_STORAGEDRIVER_REGIONENDPOINT", "value": f"http://{s3_endpoint}"},
+                    {
+                        "name": "ZOT_STORAGE_STORAGEDRIVER_ACCESSKEY",
+                        "valueFrom": {
+                            "secretKeyRef": {
+                                "name": oci_registry_s3_credentials_secret.name,
+                                "key": "AWS_ACCESS_KEY_ID",
+                            },
+                        },
+                    },
+                    {
+                        "name": "ZOT_STORAGE_STORAGEDRIVER_SECRETKEY",
+                        "valueFrom": {
+                            "secretKeyRef": {
+                                "name": oci_registry_s3_credentials_secret.name,
+                                "key": "AWS_SECRET_ACCESS_KEY",
+                            },
+                        },
+                    },
                     {
                         "name": "ZOT_STORAGE_STORAGEDRIVER_SECURE",
                         "value": OCIRegistry.Storage.STORAGE_STORAGEDRIVER_SECURE,
@@ -386,16 +420,16 @@ def oci_registry_host(oci_registry_route: Route) -> str:
 
 
 @pytest.fixture(scope="class")
-def create_test_data_in_minio_from_image(
-    minio_service: Service,
+def test_model_in_s3_from_image(
+    seaweedfs_service: Service,
     admin_client: DynamicClient,
     model_registry_namespace: str,
 ) -> None:
-    """Extract and upload test model from KSERVE_MINIO_IMAGE to MinIO"""
-    upload_test_model_to_minio_from_image(
+    """Populate SeaweedFS with the test model used by the async upload job."""
+    upload_test_model_to_s3_from_image(
         admin_client=admin_client,
         namespace=model_registry_namespace,
-        minio_service=minio_service,
+        s3_service=seaweedfs_service,
         object_key="my-model/model.onnx",
     )
 

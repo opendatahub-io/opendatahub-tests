@@ -23,7 +23,7 @@ from tests.ai_safety.trustyai_service.service.utils import (
     wait_for_trustyai_db_migration_complete_log,
     patch_trustyai_service_cr,
 )
-from utilities.constants import MinIo, TRUSTYAI_SERVICE_NAME
+from utilities.constants import MinIo, Timeout, TRUSTYAI_SERVICE_NAME
 
 
 @pytest.mark.smoke
@@ -151,10 +151,11 @@ def test_trustyai_service_db_migration(
     )
 
     trustyai_deployment = Deployment(
+        client=admin_client,
         name=TRUSTYAI_SERVICE_NAME,
         namespace=trustyai_db_migration_patched_service.namespace,
     )
-    trustyai_deployment.wait_for_replicas()
+    trustyai_deployment.wait_for_replicas(timeout=Timeout.TIMEOUT_10MIN)
 
     @retry(wait_timeout=60, sleep=5)
     def _wait_for_route_ready():

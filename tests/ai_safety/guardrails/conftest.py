@@ -1,10 +1,14 @@
+import os
 from typing import Generator, Any, List
+from unittest.mock import patch
 
+import certifi
 import portforward
 import pytest
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.cluster_service_version import ClusterServiceVersion
+from ocp_resources.config_map import ConfigMap
 from ocp_resources.deployment import Deployment
 from ocp_resources.inference_service import InferenceService
 from ocp_resources.namespace import Namespace
@@ -23,11 +27,11 @@ from timeout_sampler import TimeoutSampler
 from tests.ai_safety.guardrails.constants import (
     AUTOCONFIG_DETECTOR_LABEL,
     TEMPO,
-    MINIO_SECRET_KEY_VALUE,
+    SEAWEEDFS_SECRET_KEY_VALUE,
     OTEL_EXPORTER_PORT,
 )
 from utilities.certificates_utils import create_ca_bundle_file
-from utilities.constants import KServeDeploymentType, RuntimeTemplates, Timeout
+from utilities.constants import KServeDeploymentType, RuntimeTemplates, SeaweedFs, Timeout
 from utilities.inference_utils import create_isvc, LOGGER
 from utilities.operator_utils import get_cluster_service_version
 from utilities.serving_runtime import ServingRuntimeFromTemplate
@@ -253,7 +257,6 @@ def installed_tempo_operator(
             operator_namespace=operator_ns.name,
             timeout=Timeout.TIMEOUT_15MIN,
             install_plan_approval="Automatic",
-            starting_csv="tempo-operator.v0.19.0-2",
         )
 
         deployment = Deployment(
@@ -281,12 +284,12 @@ def installed_tempo_operator(
 def tempo_stack(
     admin_client: DynamicClient,
     model_namespace: Namespace,
-    minio_secret_otel: Secret,
+    seaweedfs_secret_otel: Secret,
     pytestconfig: pytest.Config,
     teardown_resources: bool,
 ) -> Generator[TempoStack, Any, None]:
     """
-    Create a TempoStack CR in the test namespace, configured to use MinIO backend.
+    Create a TempoStack CR in the test namespace, configured to use a SeaweedFS S3 backend.
     """
     tempo_name = "my-tempo-stack"
 
@@ -333,10 +336,10 @@ def tempo_stack(
         tempo_stack_dict["metadata"]["namespace"] = model_namespace.name
         tempo_stack_dict["metadata"]["name"] = tempo_name
 
-        # Override spec with MinIO backend and resource constraints
+        # Override spec with SeaweedFS S3 backend and resource constraints
         tempo_stack_dict["spec"]["storage"] = {
             "secret": {
-                "name": minio_secret_otel.name,
+                "name": seaweedfs_secret_otel.name,
                 "type": "s3",
             }
         }
@@ -417,7 +420,7 @@ def installed_opentelemetry_operator(
 def otel_collector(
     admin_client: DynamicClient,
     model_namespace: Namespace,
-    minio_service_otel,
+    seaweedfs_service_otel,
     tempo_stack: TempoStack,
     pytestconfig: pytest.Config,
     teardown_resources: bool,
@@ -553,19 +556,19 @@ def wait_for_pods_by_label(
 
 
 @pytest.fixture(scope="class")
-def minio_pvc_otel(
+def seaweedfs_pvc_otel(
     admin_client: DynamicClient,
     model_namespace: Namespace,
     pytestconfig: pytest.Config,
     teardown_resources: bool,
 ) -> Generator[PersistentVolumeClaim, Any, Any]:
     """
-    Creates a PVC for MinIO storage backend in the given namespace.
+    Creates a PVC for the SeaweedFS storage backend in the given namespace.
     """
     if pytestconfig.option.post_upgrade:
         # During post-upgrade, reuse existing PVC
         pvc = PersistentVolumeClaim(
-            name="minio",
+            name=SeaweedFs.Metadata.NAME,
             namespace=model_namespace.name,
             client=admin_client,
         )
@@ -575,12 +578,12 @@ def minio_pvc_otel(
     else:
         # During pre-upgrade or normal tests, create new PVC
         pvc_kwargs = {
-            "name": "minio",
+            "name": SeaweedFs.Metadata.NAME,
             "namespace": model_namespace.name,
             "client": admin_client,
             "size": "2Gi",
             "accessmodes": "ReadWriteOnce",
-            "label": {"app.kubernetes.io/name": "minio"},
+            "label": {"app.kubernetes.io/name": SeaweedFs.Metadata.NAME},
         }
 
         with PersistentVolumeClaim(**pvc_kwargs, teardown=teardown_resources) as pvc:
@@ -588,51 +591,156 @@ def minio_pvc_otel(
 
 
 @pytest.fixture(scope="class")
-def minio_deployment_otel(
-    admin_client, model_namespace, minio_pvc_otel, pytestconfig: pytest.Config, teardown_resources: bool
+def seaweedfs_otel_filer_config(
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    pytestconfig: pytest.Config,
+    teardown_resources: bool,
+) -> Generator[ConfigMap, Any, Any]:
+    """Configure SeaweedFS filer metadata storage on the writable temporary filesystem."""
+    config_name = "seaweedfs-filer-config"
+    if pytestconfig.option.post_upgrade:
+        config_map = ConfigMap(
+            client=admin_client,
+            name=config_name,
+            namespace=model_namespace.name,
+        )
+        yield config_map
+        if teardown_resources:
+            config_map.clean_up()
+    else:
+        with ConfigMap(
+            client=admin_client,
+            name=config_name,
+            namespace=model_namespace.name,
+            data={"filer.toml": '[leveldb2]\nenabled = true\ndir = "/tmp/filerldb2"\n'},
+            teardown=teardown_resources,
+        ) as config_map:
+            yield config_map
+
+
+@pytest.fixture(scope="class")
+def seaweedfs_otel_credentials_secret(
+    admin_client: DynamicClient,
+    model_namespace: Namespace,
+    pytestconfig: pytest.Config,
+    teardown_resources: bool,
+) -> Generator[Secret, Any, Any]:
+    """SeaweedFS server credentials in the model namespace."""
+    secret_name = "seaweedfs-credentials"  # pragma: allowlist secret
+    if pytestconfig.option.post_upgrade:
+        secret = Secret(
+            client=admin_client,
+            name=secret_name,
+            namespace=model_namespace.name,
+        )
+        yield secret
+        if teardown_resources:
+            secret.clean_up()
+    else:
+        with Secret(
+            client=admin_client,
+            name=secret_name,
+            namespace=model_namespace.name,
+            string_data={
+                "accesskey": TEMPO,  # pragma: allowlist secret
+                "secretkey": SEAWEEDFS_SECRET_KEY_VALUE,  # pragma: allowlist secret
+            },
+            teardown=teardown_resources,
+        ) as secret:
+            yield secret
+
+
+@pytest.fixture(scope="class")
+def seaweedfs_deployment_otel(
+    admin_client,
+    model_namespace,
+    seaweedfs_pvc_otel,
+    seaweedfs_otel_filer_config: ConfigMap,
+    seaweedfs_otel_credentials_secret: Secret,
+    pytestconfig: pytest.Config,
+    teardown_resources: bool,
 ):
     if pytestconfig.option.post_upgrade:
         # During post-upgrade, reuse existing Deployment
         deployment = Deployment(
             client=admin_client,
-            name="minio",
+            name=SeaweedFs.Metadata.NAME,
             namespace=model_namespace.name,
         )
-        deployment.wait_for_replicas()
+        deployment.wait_for_replicas(timeout=Timeout.TIMEOUT_5MIN)
         yield deployment
         if teardown_resources:
             deployment.clean_up()
     else:
         # During pre-upgrade or normal tests, create new Deployment
-        selector = {"matchLabels": {"app.kubernetes.io/name": "minio"}}
+        selector = {"matchLabels": {"app.kubernetes.io/name": SeaweedFs.Metadata.NAME}}
+        initialization_command = (
+            "for attempt in $(seq 1 60); do "
+            f"wget -q --spider http://127.0.0.1:{SeaweedFs.Metadata.DEFAULT_PORT}/status && break; "
+            '[ "$attempt" -eq 60 ] && exit 1; sleep 2; '
+            "done; "
+            'echo "s3.configure -user admin -access_key $accesskey -secret_key $secretkey -actions Admin -apply" '
+            "| /usr/bin/weed shell && "
+            f"echo 's3.bucket.create -name {TEMPO}' | /usr/bin/weed shell"
+        )
         pod_template = {
-            "metadata": {"labels": {"app.kubernetes.io/name": "minio"}},
+            "metadata": {"labels": {"app.kubernetes.io/name": SeaweedFs.Metadata.NAME}},
             "spec": {
+                # Let OpenShift assign the namespace-approved supplemental group.
+                # A fixed fsGroup is rejected by restricted SCCs on some clusters.
+                "securityContext": {"hostUsers": False, "seccompProfile": {"type": "RuntimeDefault"}},
                 "containers": [
                     {
-                        "name": "minio",
-                        "image": "quay.io/minio/minio",
-                        "command": ["/bin/sh", "-c", "mkdir -p /storage/tempo && minio server /storage"],
+                        "name": SeaweedFs.Metadata.NAME,
+                        "image": SeaweedFs.PodConfig.IMAGE,
+                        "args": ["server", "-dir=/storage", "-s3", "-iam", "-master.volumePreallocate=false"],
                         "env": [
-                            {"name": "MINIO_ACCESS_KEY", "value": TEMPO},
-                            {"name": "MINIO_SECRET_KEY", "value": MINIO_SECRET_KEY_VALUE},
+                            {
+                                "name": "accesskey",
+                                "valueFrom": {
+                                    "secretKeyRef": {
+                                        "name": seaweedfs_otel_credentials_secret.name,
+                                        "key": "accesskey",
+                                    },
+                                },
+                            },
+                            {
+                                "name": "secretkey",
+                                "valueFrom": {
+                                    "secretKeyRef": {
+                                        "name": seaweedfs_otel_credentials_secret.name,
+                                        "key": "secretkey",
+                                    },
+                                },
+                            },
                         ],
-                        "ports": [{"containerPort": 9000}],
-                        "volumeMounts": [{"mountPath": "/storage", "name": "storage"}],
+                        "ports": [{"containerPort": SeaweedFs.Metadata.DEFAULT_PORT}],
+                        "volumeMounts": [
+                            {"mountPath": "/storage", "name": "storage"},
+                            {
+                                "name": "filer-config",
+                                "mountPath": "/etc/seaweedfs/filer.toml",
+                                "subPath": "filer.toml",
+                                "readOnly": True,
+                            },
+                        ],
+                        "lifecycle": {"postStart": {"exec": {"command": ["/bin/sh", "-c", initialization_command]}}},
                     }
                 ],
                 "volumes": [
                     {
                         "name": "storage",
-                        "persistentVolumeClaim": {"claimName": "minio"},
-                    }
+                        "persistentVolumeClaim": {"claimName": SeaweedFs.Metadata.NAME},
+                    },
+                    {"name": "filer-config", "configMap": {"name": seaweedfs_otel_filer_config.name}},
                 ],
             },
         }
 
         deployment = Deployment(
             client=admin_client,
-            name="minio",
+            name=SeaweedFs.Metadata.NAME,
             namespace=model_namespace.name,
             selector=selector,
             template=pod_template,
@@ -641,19 +749,19 @@ def minio_deployment_otel(
         )
 
         with deployment:
-            deployment.wait_for_replicas()
+            deployment.wait_for_replicas(timeout=Timeout.TIMEOUT_5MIN)
             yield deployment
 
 
 @pytest.fixture(scope="class")
-def minio_service_otel(
-    admin_client, model_namespace, minio_deployment_otel, pytestconfig: pytest.Config, teardown_resources: bool
+def seaweedfs_service_otel(
+    admin_client, model_namespace, seaweedfs_deployment_otel, pytestconfig: pytest.Config, teardown_resources: bool
 ):
     if pytestconfig.option.post_upgrade:
         # During post-upgrade, reuse existing Service
         service = Service(
             client=admin_client,
-            name="minio",
+            name=SeaweedFs.Metadata.NAME,
             namespace=model_namespace.name,
         )
         yield service
@@ -663,19 +771,19 @@ def minio_service_otel(
         # During pre-upgrade or normal tests, create new Service
         ports = [
             {
-                "port": 9000,
+                "port": SeaweedFs.Metadata.DEFAULT_PORT,
                 "protocol": "TCP",
-                "targetPort": 9000,
+                "targetPort": SeaweedFs.Metadata.DEFAULT_PORT,
             }
         ]
 
         selector = {
-            "app.kubernetes.io/name": "minio",
+            "app.kubernetes.io/name": SeaweedFs.Metadata.NAME,
         }
 
         service = Service(
             client=admin_client,
-            name="minio",
+            name=SeaweedFs.Metadata.NAME,
             namespace=model_namespace.name,
             ports=ports,
             selector=selector,
@@ -687,14 +795,14 @@ def minio_service_otel(
 
 
 @pytest.fixture(scope="class")
-def minio_secret_otel(
-    admin_client, model_namespace, minio_service_otel, pytestconfig: pytest.Config, teardown_resources: bool
+def seaweedfs_secret_otel(
+    admin_client, model_namespace, seaweedfs_service_otel, pytestconfig: pytest.Config, teardown_resources: bool
 ):
     if pytestconfig.option.post_upgrade:
         # During post-upgrade, reuse existing Secret
         secret = Secret(
             client=admin_client,
-            name="minio-test",
+            name="seaweedfs-test",
             namespace=model_namespace.name,
         )
         yield secret
@@ -704,13 +812,16 @@ def minio_secret_otel(
         # During pre-upgrade or normal tests, create new Secret
         secret = Secret(
             client=admin_client,
-            name="minio-test",
+            name="seaweedfs-test",
             namespace=model_namespace.name,
             string_data={
-                "endpoint": f"http://{minio_service_otel.name}.{model_namespace.name}.svc.cluster.local:9000",
+                "endpoint": (
+                    f"http://{seaweedfs_service_otel.name}.{model_namespace.name}.svc.cluster.local:"
+                    f"{SeaweedFs.Metadata.DEFAULT_PORT}"
+                ),
                 "bucket": TEMPO,
                 "access_key_id": TEMPO,  # pragma: allowlist secret
-                "access_key_secret": MINIO_SECRET_KEY_VALUE,  # pragma: allowlist secret
+                "access_key_secret": SEAWEEDFS_SECRET_KEY_VALUE,  # pragma: allowlist secret
             },
             type="Opaque",
             teardown=teardown_resources,
@@ -744,13 +855,19 @@ def tempo_traces_service_portforward(admin_client, model_namespace, tempo_stack)
     local_port = 16686
     local_url = f"http://localhost:{local_port}"
 
+    # portforward verifies the API server certificate with OpenSSL, which may not find a system CA bundle
+    ca_env = {} if os.environ.get("SSL_CERT_FILE") else {"SSL_CERT_FILE": certifi.where()}
+
     try:
-        with portforward.forward(
-            pod_or_service=f"{service_name}",
-            namespace=namespace,
-            from_port=local_port,
-            to_port=local_port,
-            waiting=20,
+        with (
+            patch.dict(os.environ, ca_env),
+            portforward.forward(
+                pod_or_service=f"{service_name}",
+                namespace=namespace,
+                from_port=local_port,
+                to_port=local_port,
+                waiting=20,
+            ),
         ):
             LOGGER.info(f"Tempo traces service port-forward established: {local_url}")
             yield local_url
