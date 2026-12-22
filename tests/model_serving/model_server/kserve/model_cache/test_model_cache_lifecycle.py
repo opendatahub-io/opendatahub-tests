@@ -40,8 +40,8 @@ from utilities.manifests.onnx import ONNX_INFERENCE_CONFIG
 pytestmark = [
     pytest.mark.tier1,
     pytest.mark.rawdeployment,
-    # The serving tests deploy an OVMS runtime, whose image is not built for arm64
-    pytest.mark.usefixtures("skip_if_arm64_cluster_detected", "valid_aws_config", "skip_if_disconnected"),
+    # The serving tests deploy an OVMS runtime, whose image is not built for arm64/ppc64le
+    pytest.mark.usefixtures("skip_if_arm64_cluster_detected", "skip_if_ppc64le_cluster_detected", "valid_aws_config", "skip_if_disconnected"),
 ]
 
 
@@ -198,7 +198,6 @@ class TestModelCacheReuse:
                 use_default_query=True,
             )
 
-            mnist_local_model_cache.get()
             status = cache_status_dict(cache=mnist_local_model_cache)
             bound_names = {
                 ref["name"]
@@ -280,7 +279,6 @@ class TestModelCacheStorageClass:
             namespace=model_cache_namespace,
         )
         assert node_pvc.exists, f"Node PVC '{MODEL_CACHE_NODE_PVC_NAME}' not found in '{model_cache_namespace}'"
-        node_pvc.get()
 
         sc_name = node_pvc.instance.spec.storageClassName
         assert sc_name == MODEL_CACHE_STORAGE_CLASS, (
@@ -321,7 +319,6 @@ class TestModelCacheStorageClass:
 
         pv = PersistentVolume(client=admin_client, name=download_pv_name)
         assert pv.exists, f"Download PV '{download_pv_name}' not found"
-        pv.get()
 
         sc_name = pv.instance.spec.storageClassName
         assert sc_name == MODEL_CACHE_STORAGE_CLASS, (

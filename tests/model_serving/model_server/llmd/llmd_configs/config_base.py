@@ -1,5 +1,8 @@
 """Base configuration class for LLMInferenceService resources."""
 
+import os
+from typing import Any
+
 import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
@@ -127,6 +130,12 @@ class LLMISvcConfig:
     def template_volumes(cls):
         return None
 
+    _node_selector: dict[str, str] | None = None
+
+    @classmethod
+    def template_node_selector(cls) -> dict[str, str] | None:
+        return cls._node_selector
+
     @classmethod
     def worker_config(cls):
         return None
@@ -226,9 +235,6 @@ class CpuConfig(LLMISvcConfig):
         if is_arm64_cluster(client=client):
             skip_test(reason="llm-d CPU inference is not supported on arm64 clusters")
 
-        if get_worker_architecture(client=client) == "ppc64le":
-            skip_test(reason="llm-d CPU-only tests are not enabled on ppc64le clusters yet")
-
         if cls.storage_uri.startswith("hf://") and is_disconnected_cluster(client=client):
             skip_test(reason="HuggingFace storage not available on disconnected clusters")
 
@@ -253,7 +259,16 @@ class CpuConfig(LLMISvcConfig):
                 pytrace=False,
             )
 
-        return cls.with_overrides(base_refs=[{"name": result.matched}])
+        overrides: dict[str, Any] = {"base_refs": [{"name": result.matched}]}
+        if get_worker_architecture(client=client) == "ppc64le":
+            ppc64le_image = (
+                os.environ.get("LLMD_CPU_PPC64LE_IMAGE")
+                or "registry.redhat.io/rhaii/vllm-cpu-pz-rhel9@sha256:f501128481850a44d3226edf59709550b079e6729eef4e293d05b07234dd11c9"
+            )
+            overrides["container_image"] = cls.container_image or ppc64le_image
+            overrides["_node_selector"] = {"kubernetes.io/arch": "ppc64le"}
+
+        return cls.with_overrides(**overrides)
 
     @classmethod
     def container_env(cls):
@@ -271,8 +286,8 @@ class CpuConfig(LLMISvcConfig):
     @classmethod
     def container_resources(cls):
         return {
-            "limits": {"cpu": "1", "memory": "10Gi"},
-            "requests": {"cpu": "100m", "memory": "8Gi"},
+            "limits": {"cpu": "4", "memory": "16Gi"},
+            "requests": {"cpu": "2", "memory": "8Gi"},
         }
 
 

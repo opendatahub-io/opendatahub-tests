@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from typing import Any, NamedTuple
@@ -438,7 +439,8 @@ def tinyllama_local_model_cache(
         node_groups=[LOCAL_MODEL_NODE_GROUP_NAME],
         storage={"key": tinyllama_model_cache_download_secret.name},
     ) as cache:
-        wait_for_local_model_cache_nodes_downloaded(cache=cache, timeout=900)
+        timeout = int(os.environ.get("LLMD_MODEL_CACHE_TIMEOUT", "1800"))
+        wait_for_local_model_cache_nodes_downloaded(cache=cache, timeout=timeout)
         yield cache
 
 

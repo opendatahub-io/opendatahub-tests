@@ -331,8 +331,12 @@ class PrecisePrefixCacheProducerSpyreConfig(GraniteHfSpyreConfig, PrecisePrefixC
     # vllm-spyre never increments prefix_cache_hits_total, so only routing is verifiable.
     verify_cache_hits = False
 
-    # The tokenizer preset image (vllm-cpu-rhel9) has no ppc64le build; set this to a ppc64le CPU vLLM image.
-    tokenizer_image = os.environ.get("LLMD_SPYRE_TOKENIZER_IMAGE") or None
+    # The tokenizer preset image (vllm-cpu-rhel9) has no ppc64le build; default to the verified ppc64le CPU vLLM image.
+    tokenizer_image = (
+        os.environ.get("LLMD_SPYRE_TOKENIZER_IMAGE")
+        or os.environ.get("LLMD_CPU_PPC64LE_IMAGE")
+        or "registry.redhat.io/rhaii/vllm-cpu-pz-rhel9@sha256:f501128481850a44d3226edf59709550b079e6729eef4e293d05b07234dd11c9"
+    )
 
     @classmethod
     def router_config(cls) -> dict:

@@ -253,6 +253,15 @@ def is_arm64_cluster(client: DynamicClient) -> bool:
     return architecture == "arm64"
 
 
+def is_ppc64le_cluster(client: DynamicClient) -> bool:
+    """Return whether every worker node reports the ``ppc64le`` architecture."""
+    architecture = get_worker_architecture(client=client)
+    if architecture not in {None, "arm64", "amd64", "ppc64le", "s390x"}:
+        LOGGER.warning(f"Unknown worker architecture: {architecture!r}")
+
+    return architecture == "ppc64le"
+
+
 def verify_inference_response(
     inference_service: InferenceService | InferenceGraph,
     inference_config: dict[str, Any],
@@ -464,7 +473,7 @@ def wait_for_raw_isvc_https_infer_ready(
                 use_default_query=True,
                 token=token,
             )
-        except ValueError, InferenceResponseError:
+        except (ValueError, InferenceResponseError):
             return False
 
         if not out or not out.strip():

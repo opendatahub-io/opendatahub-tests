@@ -141,9 +141,9 @@ class GraniteHfSpyreConfig(GpuConfig):
 
     enable_auth = False
     name = "llmisvc-granite-hf-spyre"
-    # Set LLMD_SPYRE_MODEL_URI to an s3:// URI (e.g. s3://<models-bucket>/models/granite-3.3-8b-instruct)
-    # to load the model from the --models-s3-bucket-* bucket instead of downloading it from HuggingFace.
-    storage_uri = os.environ.get("LLMD_SPYRE_MODEL_URI") or ModelStorage.HuggingFace.GRANITE_3_3_8B_INSTRUCT
+    # Defaults to Red Hat S3 bucket (s3://ods-ci-wisdom/granite-3.3-8b-instruct/) on Spyre (ppc64le),
+    # with LLMD_SPYRE_MODEL_URI available to override if needed.
+    storage_uri = os.environ.get("LLMD_SPYRE_MODEL_URI") or ModelStorage.S3.GRANITE_3_3_8B_INSTRUCT
     model_name = ModelName.GRANITE_3_3_8B_INSTRUCT
     supported_accelerators = (Labels.Spyre.SPYRE_COM_GPU,)
     # AWS credentials are only needed when the model comes from S3.
