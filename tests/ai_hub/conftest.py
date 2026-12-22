@@ -35,7 +35,6 @@ from tests.ai_hub.constants import (
     MR_INSTANCE_BASE_NAME,
     MR_INSTANCE_NAME,
     MR_OPERATOR_NAME,
-    MR_OPERATOR_SYSTEM_NAMESPACE,
 )
 from tests.ai_hub.utils import (
     generate_namespace_name,
@@ -248,33 +247,22 @@ def ai_hub_mlflow_instance(admin_client: DynamicClient) -> Generator[MLflow, Any
         yield mlflow_cr
 
 
-def _get_model_registry_operator_namespace(admin_client: DynamicClient) -> str:
-    """Resolve the namespace hosting the Model Registry operator Deployment.
-
-    RHOAI >= 2.25.15 deploys the Model Registry operator into `model-registry-operator-system`
-    (intentional, embargoed CVE fix); earlier versions used the DSCI applications namespace.
-    """
-    for candidate in (MR_OPERATOR_SYSTEM_NAMESPACE, py_config["applications_namespace"]):
-        for label_selector in (
-            f"app.kubernetes.io/part-of={MR_OPERATOR_NAME}",
-            f"control-plane={MR_OPERATOR_NAME}",
-        ):
-            if list(Deployment.get(dyn_client=admin_client, namespace=candidate, label_selector=label_selector)):
-                LOGGER.info(f"Model Registry operator Deployment found in namespace: {candidate}")
-                return candidate
-    LOGGER.warning(
-        f"Model Registry operator Deployment not found in '{MR_OPERATOR_SYSTEM_NAMESPACE}' or "
-        f"'{py_config['applications_namespace']}'; falling back to applications namespace"
-    )
-    return py_config["applications_namespace"]
-
-
 @pytest.fixture()
 def model_registry_operator_pod(admin_client: DynamicClient) -> Generator[Pod, Any, Any]:
     """Get the model registry operator pod."""
+    deployments = list(
+        Deployment.get(
+            dyn_client=admin_client,
+            label_selector=f"control-plane={MR_OPERATOR_NAME}",
+        )
+    )
+    if not deployments:
+        raise RuntimeError("model-registry-operator Deployment not found in the cluster")
+    operator_namespace = deployments[0].namespace
+
     yield wait_for_pods_by_labels(
         admin_client=admin_client,
-        namespace=_get_model_registry_operator_namespace(admin_client=admin_client),
+        namespace=operator_namespace,
         label_selector=f"{Labels.OpenDataHubIo.NAME}={MR_OPERATOR_NAME}",
         expected_num_pods=1,
     )[0]

@@ -17,7 +17,6 @@ class ModelRegistryEndpoints:
 
 
 MR_OPERATOR_NAME: str = "model-registry-operator"
-MR_OPERATOR_SYSTEM_NAMESPACE: str = "model-registry-operator-system"
 CATALOG_CONTROLLER_MANAGER_NAME: str = "catalog-controller-manager"
 AIHUB_CONTROLLER_MANAGER_NAME: str = "aihub-controller-manager"
 MLFLOW_INSTANCE_NAME: str = "mlflow"
