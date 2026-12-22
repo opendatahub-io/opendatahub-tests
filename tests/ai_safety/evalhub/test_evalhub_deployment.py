@@ -17,6 +17,7 @@ from tests.ai_safety.evalhub.constants import (
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_evalhub_crd_exists(
     admin_client: DynamicClient,
 ) -> None:
