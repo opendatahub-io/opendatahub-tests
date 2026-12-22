@@ -2,7 +2,7 @@
 
 import importlib
 
-import openvino.torch  # noqa: F401
+import openvino.torch  # ruff: ignore[unused-import]
 import torch
 
 if "openvino" not in torch.compiler.list_backends():

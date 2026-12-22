@@ -235,7 +235,7 @@ class OpenAICompatibilityValidator:
                 f"  {c.type}: {c.status} ({c.get('reason', '')}) — {c.get('message', '')}" for c in conditions
             ]
             sections.append("\n Conditions:\n" + ("\n".join(cond_lines) or "  (none)"))
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             sections.append("\n Conditions:\n  (failed to collect)")
 
         try:
@@ -248,7 +248,7 @@ class OpenAICompatibilityValidator:
                 )
                 pod_lines.append(f"  {pod.name}: phase={phase}, restarts={restarts}")
             sections.append("\n Pods:\n" + ("\n".join(pod_lines) or "  (no pods found)"))
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             sections.append("\n Pods:\n  (failed to collect)")
 
         try:
@@ -270,7 +270,7 @@ class OpenAICompatibilityValidator:
                 sections.append("\n Warning Events:\n" + "\n".join(event_lines))
             else:
                 sections.append("\n Warning Events:\n  (none)")
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             sections.append("\n Warning Events:\n  (failed to collect)")
 
         sections.append(separator)

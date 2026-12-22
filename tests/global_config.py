@@ -1,6 +1,6 @@
 from utilities.constants import RHOAI_OPERATOR_NAMESPACE
 
-global config  # type:ignore[unused-ignore]  # noqa: PLW0604
+global config  # type:ignore[unused-ignore]  # ruff: ignore[global-at-module-level]
 
 dsc_name: str = "default-dsc"
 must_gather_base_dir: str = "must-gather-base-dir"
@@ -23,4 +23,4 @@ for _dir in dir():
     if _dir in ["encoding", "py_file"]:
         continue
 
-    config[_dir] = locals()[_dir]  # type:ignore[name-defined]  # noqa: F821
+    config[_dir] = locals()[_dir]  # type:ignore[name-defined]  # ruff: ignore[undefined-name]
