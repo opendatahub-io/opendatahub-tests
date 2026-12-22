@@ -186,8 +186,10 @@ def verify_pre_upgrade_elyra_installed(
     This function asserts that Elyra extensions are present and healthy.
     If Elyra is missing, the test fails.
 
-    Use this function only in test files for images that must have Elyra
-    (e.g., JupyterLab datascience images). Do not use for minimal images.
+    Use only for workbench images that ship Elyra. Of the three OOTB images,
+    Jupyter CPU (``jupyter-universal-notebook``) and Jupyter CUDA
+    (``jupyter-universal-gpu-notebook``) include Elyra; Code Server
+    (``code-server-minimal-notebook``) does not.
     """
     try:
         output = pod.execute(

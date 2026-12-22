@@ -11,7 +11,6 @@ from ocp_resources.notebook import Notebook
 from ocp_resources.persistent_volume_claim import PersistentVolumeClaim
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
-from pytest_testconfig import config as py_config
 
 from tests.workbenches.notebook_images.utils import (
     UPGRADE_BASELINE_CM_NAME,
@@ -434,10 +433,9 @@ def n1_jupyter_elyra_baseline(
 
 def _bump_jupyterlab_spec() -> WorkbenchImageSpec:
     """Return a WorkbenchImageSpec for the JupyterLab dashboard bump scenario."""
-    is_upstream = py_config.get("distribution") == "upstream"
     return WorkbenchImageSpec(
         ide="jupyterlab",
-        imagestream_name="jupyter-minimal-notebook" if is_upstream else "s2i-minimal-notebook",
+        imagestream_name="jupyter-universal-notebook",
         notebook_name="upgrade-bump-jlab",
         baseline_prefix="bump_jlab",
         pvc_name="upgrade-bump-jlab-storage",

@@ -2,8 +2,8 @@
 
 
 class WorkbenchesImages:
-    JUPYTER_MINIMAL_CUDA: str = (
+    JUPYTER_UNIVERSAL_CPU: str = (
         "quay.io/opendatahub/"
-        "odh-workbench-jupyter-minimal-cuda-py312-ubi9@sha256:"
-        "9458a764d861cbe0a782a53e0f5a13a4bcba35d279145d87088ab3cdfabcad1d"  # pragma: allowlist secret
+        "odh-workbench-jupyter-universal-cpu-py312-c9s@sha256:"
+        "6e1f6da44cfffb447f737184e653649f066b963c4cc58ccb46d678bf37c7ef28"  # pragma: allowlist secret
     )
