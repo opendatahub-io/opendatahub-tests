@@ -38,6 +38,7 @@ class TestStorageHealthAndDurability:
         checks = {check["name"]: check["status"] for check in response.json()["checks"]}
         assert checks.get(STORAGE_CHECK_NAME) == HEALTH_STATUS_OK, f"Storage is not ready: {response.json()}"
 
+    @pytest.mark.promotion_gate
     def test_general_health_is_healthy(self, postgres_storage_client: StorageBackendClient) -> None:
         response = postgres_storage_client.health()
         assert response.status_code == HTTPStatus.OK, f"Health endpoint failed: {response.text}"

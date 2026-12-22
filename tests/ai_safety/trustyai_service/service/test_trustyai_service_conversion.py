@@ -31,6 +31,7 @@ _METRICS = {"schedule": "5s"}
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_trustyai_service_crd_serves_both_versions(
     admin_client: DynamicClient,
 ) -> None:
@@ -50,6 +51,7 @@ def test_trustyai_service_crd_serves_both_versions(
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_trustyai_service_crd_conversion_strategy_is_webhook(
     admin_client: DynamicClient,
 ) -> None:
