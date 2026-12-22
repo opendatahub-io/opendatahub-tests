@@ -34,6 +34,7 @@ from tests.ogx.server_config import build_ogx_server_config
 from tests.ogx.utils import (
     create_ogx_server,
     get_postgres_deployment_template,
+    resolve_embedding_dimension,
     select_ogx_model,
     vector_store_upload_dataset,
     vector_store_upload_doc_sources,
@@ -376,7 +377,9 @@ def ogx_models(ogx_client: OgxClient) -> ModelInfo:
     Provides:
         - model_id: The identifier of the LLM model
         - embedding_model: The embedding model object from the selected provider
-        - embedding_dimension: The dimension of the embedding model
+        - embedding_dimension: The dimension of the embedding model, verified against
+          the server's actual embedding output (the registered metadata can be stale,
+          e.g. the distribution default 768 for a model that returns 1536)
 
     Args:
         ogx_client: The configured OgxClient
@@ -390,10 +393,13 @@ def ogx_models(ogx_client: OgxClient) -> ModelInfo:
     """
     models = ogx_client.models.list()
     providers = ogx_client.providers.list()
-    return select_ogx_model(
-        models=models.data,
-        providers=providers,
-        configured_model=OGX_CORE_INFERENCE_MODEL,
+    return resolve_embedding_dimension(
+        ogx_client=ogx_client,
+        model_info=select_ogx_model(
+            models=models.data,
+            providers=providers,
+            configured_model=OGX_CORE_INFERENCE_MODEL,
+        ),
     )
 
 
