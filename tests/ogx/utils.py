@@ -483,6 +483,40 @@ def select_ogx_model(
     )
 
 
+def resolve_embedding_dimension(ogx_client: OgxClient, model_info: ModelInfo) -> ModelInfo:
+    """Verify the embedding dimension against the server's actual embedding output.
+
+    The server registers embedding models with an ``embedding_dimension`` in their custom
+    metadata, but that value can disagree with what the provider actually returns (e.g. the
+    ``vllm-embedding`` provider reports the distribution default 768 while the remote
+    OpenAI-compatible model ``text-embedding-3-small`` returns 1536). A vector store created
+    with the stale metadata dimension then fails search and file-search requests with HTTP 500
+    because the embedded vectors do not match the index dimension.
+
+    Args:
+        ogx_client: The configured OgxClient.
+        model_info: Model info returned by ``select_ogx_model``.
+
+    Returns:
+        ModelInfo whose ``embedding_dimension`` matches the server's embedding output.
+    """
+    response = ogx_client.embeddings.create(
+        model=model_info.embedding_model.id,
+        input="embedding dimension probe",
+        encoding_format="float",
+    )
+    actual_dimension = len(response.data[0].embedding)
+    if actual_dimension != model_info.embedding_dimension:
+        LOGGER.warning(
+            f"Server-reported embedding_dimension {model_info.embedding_dimension} of "
+            f"{model_info.embedding_model.id} does not match the actual embedding length "
+            f"{actual_dimension}; using {actual_dimension} for vector store creation"
+        )
+        return model_info._replace(embedding_dimension=actual_dimension)
+    LOGGER.info(f"Verified embedding_dimension: {model_info.embedding_dimension}")
+    return model_info
+
+
 def dummy_vector_io_factory(provider_name: str) -> list[dict[str, str]]:
     """Dummy factory returning sample vector I/O environment variables.
 

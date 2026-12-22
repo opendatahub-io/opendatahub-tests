@@ -1,6 +1,10 @@
-import pytest
+from typing import cast
 
-from tests.ogx.utils import select_ogx_model
+import pytest
+from ogx_client import OgxClient
+
+from tests.ogx.constants import ModelInfo
+from tests.ogx.utils import resolve_embedding_dimension, select_ogx_model
 
 
 class DummyModel:
@@ -137,3 +141,72 @@ def test_ogx_models_selection_no_embedding_model_raises_value_error() -> None:
             providers=mock_providers,
             configured_model="",
         )
+
+
+class DummyEmbeddingItem:
+    def __init__(self, embedding: list[float]) -> None:
+        self.embedding: list[float] = embedding
+
+
+class DummyEmbeddingsResponse:
+    def __init__(self, data: list[DummyEmbeddingItem]) -> None:
+        self.data: list[DummyEmbeddingItem] = data
+
+
+class DummyEmbeddingsApi:
+    def __init__(self, dimension: int) -> None:
+        self.dimension: int = dimension
+
+    def create(self, model: str, input: str, encoding_format: str) -> DummyEmbeddingsResponse:
+        assert encoding_format == "float", "the dimension probe must request float encoding"
+        return DummyEmbeddingsResponse(data=[DummyEmbeddingItem(embedding=[0.0] * self.dimension)])
+
+
+class DummyOgxClient:
+    def __init__(self, dimension: int) -> None:
+        self.embeddings: DummyEmbeddingsApi = DummyEmbeddingsApi(dimension)
+
+
+def _build_model_info(embedding_dimension: int) -> ModelInfo:
+    mock_providers = [DummyProvider(provider_id="sentence-transformers")]
+    embedding_model = DummyModel(model_id="sentence-transformers/all-MiniLM-L6-v2", model_type="embedding")
+    embedding_model.custom_metadata["embedding_dimension"] = embedding_dimension
+    embedding_model.custom_metadata["provider_id"] = "sentence-transformers"
+    llm_model = DummyModel(model_id="vllm-inference/Qwen3.8-27B")
+    return select_ogx_model(
+        models=[llm_model, embedding_model],
+        providers=mock_providers,
+        configured_model="",
+    )
+
+
+@pytest.mark.ogx
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("metadata_dimension", "actual_dimension", "expected_dimension"),
+    [
+        # Server metadata disagrees with the provider's actual output (stale default)
+        pytest.param(768, 1536, 1536, id="test_stale_metadata_uses_actual_dimension"),
+        # Server metadata matches the provider's actual output
+        pytest.param(768, 768, 768, id="test_matching_metadata_keeps_dimension"),
+    ],
+)
+def test_resolve_embedding_dimension(
+    metadata_dimension: int,
+    actual_dimension: int,
+    expected_dimension: int,
+) -> None:
+    """
+    Given a model whose registered embedding_dimension disagrees with the server's
+    actual embedding output,
+    When resolve_embedding_dimension is called,
+    Then the returned ModelInfo uses the actual embedding length.
+    """
+    model_info = _build_model_info(embedding_dimension=metadata_dimension)
+    result = resolve_embedding_dimension(
+        ogx_client=cast(OgxClient, DummyOgxClient(dimension=actual_dimension)),
+        model_info=model_info,
+    )
+    assert result.embedding_dimension == expected_dimension
+    assert result.model_id == model_info.model_id
+    assert result.embedding_model == model_info.embedding_model
