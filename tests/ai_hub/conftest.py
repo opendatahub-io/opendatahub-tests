@@ -292,9 +292,19 @@ def registered_model(
 @pytest.fixture()
 def model_registry_operator_pod(admin_client: DynamicClient) -> Generator[Pod, Any, Any]:
     """Get the model registry operator pod."""
+    deployments = list(
+        Deployment.get(
+            client=admin_client,
+            label_selector=f"control-plane={MR_OPERATOR_NAME}",
+        )
+    )
+    if not deployments:
+        raise RuntimeError("model-registry-operator Deployment not found in the cluster")
+    operator_namespace = deployments[0].namespace
+
     yield wait_for_pods_by_labels(
         admin_client=admin_client,
-        namespace=py_config["applications_namespace"],
+        namespace=operator_namespace,
         label_selector=f"{Labels.OpenDataHubIo.NAME}={MR_OPERATOR_NAME}",
         expected_num_pods=1,
     )[0]
