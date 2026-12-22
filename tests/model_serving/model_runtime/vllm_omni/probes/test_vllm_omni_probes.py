@@ -267,7 +267,7 @@ class TestVllmOmniFailedStageInit:
         while time.monotonic() < deadline:
             try:
                 pods = get_pods_by_isvc_label(client=admin_client, isvc=vllm_omni_unready_isvc)
-            except Exception:  # noqa: BLE001
+            except Exception:  # ruff: ignore[catch-exception-or-base-exception]
                 time.sleep(HEALTH_POLL_INTERVAL_SECONDS)
                 continue
 

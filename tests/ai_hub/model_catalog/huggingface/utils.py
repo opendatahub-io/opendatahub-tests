@@ -102,7 +102,7 @@ def get_huggingface_nested_attributes(obj, attr_path) -> Any:
     except AttributeError as e:
         LOGGER.error(f"AttributeError getting '{attr_path}': {e}")
         return None
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.error(f"Unexpected error getting '{attr_path}': {e}")
         return None
 

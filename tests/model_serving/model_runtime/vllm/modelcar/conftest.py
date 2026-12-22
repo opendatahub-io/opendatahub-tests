@@ -203,7 +203,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     yaml_config = None
     yaml_path = metafunc.config.getoption(name="model_car_yaml_path")
     if yaml_path:
-        with open(yaml_path, "r") as f:
+        with open(yaml_path) as f:
             yaml_config = yaml.safe_load(f)
 
     if not yaml_config or "model-car" not in yaml_config:

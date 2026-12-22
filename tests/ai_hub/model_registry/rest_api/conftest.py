@@ -276,7 +276,7 @@ def ca_configmap_for_test(
     Returns:
         Generator[ConfigMap, None, None]: A generator that yields the ConfigMap instance.
     """
-    with open(external_db_ssl_artifact_paths["ca_crt"], "r") as f:
+    with open(external_db_ssl_artifact_paths["ca_crt"]) as f:
         ca_content = f.read()
     if not ca_content:
         LOGGER.info("CA content is empty")

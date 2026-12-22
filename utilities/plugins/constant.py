@@ -8,4 +8,4 @@ class OpenAIEnpoints:
 
 
 class RestHeader:
-    HEADERS: dict[str, str] = {"Content-Type": "application/json"}  # noqa: RUF012
+    HEADERS: dict[str, str] = {"Content-Type": "application/json"}  # ruff: ignore[mutable-class-default]
