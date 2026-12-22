@@ -28,7 +28,7 @@ LOGGER = structlog.get_logger(name=__name__)
 class TestEvalHubKueueQueueRecovery:
     """Verify the queue accepts new jobs after being stopped and re-enabled."""
 
-    def test_new_job_succeeds_after_queue_reenabled(
+    def test_gated_job_fails_and_new_job_succeeds_after_queue_reenabled(
         self,
         admin_client: DynamicClient,
         evalhub_kueue_namespace: Namespace,
@@ -36,15 +36,10 @@ class TestEvalHubKueueQueueRecovery:
         evalhub_kueue_vllm_service: Service,
         evalhub_kueue_request_common: dict[str, str],
     ) -> None:
-        """TC-QM-001: A gated job resumes and completes after a stopped ClusterQueue is re-enabled.
+        """TC-QM-001: A gated job is failed, and a new job completes once the queue is re-enabled.
 
-        Kueue does not discard a workload that is held while its ClusterQueue is
-        stopped (`HoldAndDrain`); the workload stays pending until the queue is
-        re-enabled, at which point Kueue admits it and the job runs to
-        completion. EvalHub does not proactively fail inadmissible jobs. This
-        test verifies both properties: the originally-gated job recovers and
-        completes once the queue is restored, and a freshly submitted job also
-        completes.
+        EvalHub fails a job whose Kueue workload is inadmissible. The failure must be
+        observed before re-enabling the queue, otherwise Kueue may admit the job first.
         """
         common = evalhub_kueue_request_common
 
@@ -76,8 +71,11 @@ class TestEvalHubKueueQueueRecovery:
                     log_job_kueue_labels(admin_client, evalhub_kueue_namespace.name, gated_job_id)
                     raise
 
-            gated_result = wait_for_evalhub_job(**common, job_id=gated_job_id, timeout=Timeout.TIMEOUT_10MIN)
-            validate_evalhub_job_completed(job_data=gated_result)
+                gated_result = wait_for_evalhub_job(**common, job_id=gated_job_id, timeout=Timeout.TIMEOUT_10MIN)
+                assert gated_result["status"]["state"] == "failed", (
+                    f"Expected gated job {gated_job_id} to be failed by the operator once its "
+                    f"workload became inadmissible, got status: {gated_result['status']}"
+                )
 
             data = submit_evalhub_job(
                 **common,
