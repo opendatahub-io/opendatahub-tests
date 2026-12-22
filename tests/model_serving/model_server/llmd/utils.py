@@ -682,7 +682,7 @@ def collect_llmisvc_pod_information(llmisvc: LLMInferenceService) -> None:
             ),
         ):
             collect_pod_information(pod=pod)
-    except (ApiException, HTTPError, TimeoutExpiredError):
+    except ApiException, HTTPError, TimeoutExpiredError:
         LOGGER.warning(f"Pod information gathering failed for {llmisvc.namespace}/{llmisvc.name}.")
 
 
