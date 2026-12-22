@@ -8,7 +8,6 @@ class ModelRegistryEndpoints:
 
 
 MR_OPERATOR_NAME: str = "model-registry-operator"
-MR_OPERATOR_SYSTEM_NAMESPACE: str = "model-registry-operator-system"
 MODEL_NAME: str = "my-model"
 MODEL_DICT: dict[str, Any] = {
     "model_name": MODEL_NAME,
