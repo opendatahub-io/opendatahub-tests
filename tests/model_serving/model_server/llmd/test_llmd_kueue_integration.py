@@ -13,7 +13,10 @@ from utilities.exceptions import UnexpectedResourceCountError
 from utilities.kueue_utils import check_gated_pods_and_running_pods
 from utilities.resources.llm_inference_service import LLMInferenceService
 
-pytestmark = [pytest.mark.tier2]
+pytestmark = [
+    pytest.mark.tier2,
+    pytest.mark.usefixtures("skip_if_ppc64le_cluster_detected"),
+]
 
 NAMESPACE = ns_from_file(file=__file__)
 

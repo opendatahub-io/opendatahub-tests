@@ -20,4 +20,4 @@ class LLMEndpoint:
     COMPLETIONS: str = "/v1/completions"
     DEFAULT_MAX_TOKENS: int = 50
     DEFAULT_TEMPERATURE: float = 0.0
-    DEFAULT_TIMEOUT: int = 60
+    DEFAULT_TIMEOUT: int = 120

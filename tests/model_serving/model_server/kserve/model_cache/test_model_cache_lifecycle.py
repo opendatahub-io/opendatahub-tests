@@ -40,8 +40,10 @@ from utilities.manifests.onnx import ONNX_INFERENCE_CONFIG
 pytestmark = [
     pytest.mark.tier1,
     pytest.mark.rawdeployment,
-    # The serving tests deploy an OVMS runtime, whose image is not built for arm64
-    pytest.mark.usefixtures("skip_if_arm64_cluster_detected", "valid_aws_config", "skip_if_disconnected"),
+    # The serving tests deploy an OVMS runtime, whose image is not built for arm64/ppc64le
+    pytest.mark.usefixtures(
+        "skip_if_arm64_cluster_detected", "skip_if_ppc64le_cluster_detected", "valid_aws_config", "skip_if_disconnected"
+    ),
 ]
 
 

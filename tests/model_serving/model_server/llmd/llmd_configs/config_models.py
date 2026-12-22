@@ -1,12 +1,14 @@
 """Model+storage configurations — bind a model to a storage backend."""
 
-from tests.model_serving.model_server.llmd.constants import LLMISVC_S3_CONNECTION_PATH
+import os
+
+from tests.model_serving.model_server.llmd.constants import LLMISVC_S3_CONNECTION_PATH, SPYRE_PREFIX_CACHE_PROMPT
 from tests.model_serving.model_server.llmd.utils import (
     assert_llmisvc_oci_injected,
     assert_llmisvc_s3_fully_injected,
     assert_llmisvc_uri_injected,
 )
-from utilities.constants import ModelName, ModelStorage
+from utilities.constants import Labels, ModelName, ModelStorage
 from utilities.resources.llm_inference_service import LLMInferenceService
 
 from .config_base import CpuConfig, GpuConfig
@@ -126,6 +128,64 @@ class TinyLlamaOciGpuConfig(GpuConfig):
         ]
 
 
+class GraniteHfSpyreConfig(GpuConfig):
+    """Granite 3.3 8B Instruct via HuggingFace, IBM Spyre (ibm.com/spyre_pf) inference on ppc64le.
+
+    vLLM-Spyre only runs models from its pre-compiled catalog (decoder compilation is disabled
+    at startup), so small test models such as TinyLlama fail with "Compilation disabled".
+    Granite 3.3 8B Instruct is in that catalog.
+
+    Requires an LLMInferenceServiceConfig CR whose ``opendatahub.io/recommended-accelerators``
+    annotation lists ``ibm.com/spyre_pf``; non-NVIDIA accelerators have no built-in template.
+    """
+
+    enable_auth = False
+    name = "llmisvc-granite-hf-spyre"
+    # Defaults to Red Hat S3 bucket (s3://ods-ci-wisdom/granite-3.3-8b-instruct/) on Spyre (ppc64le),
+    # with LLMD_SPYRE_MODEL_URI available to override if needed.
+    storage_uri = os.environ.get("LLMD_SPYRE_MODEL_URI") or ModelStorage.S3.GRANITE_3_3_8B_INSTRUCT
+    model_name = ModelName.GRANITE_3_3_8B_INSTRUCT
+    supported_accelerators = (Labels.Spyre.SPYRE_COM_GPU,)
+    # AWS credentials are only needed when the model comes from S3.
+    validate_aws_config = storage_uri.startswith("s3://")
+    # ~16 GB HF download plus Spyre graph warm-up and weight loading; GpuConfig's default is 600s.
+    wait_timeout = 1800
+    # Optional vLLM image override for the main container; unset keeps the image from the base_refs CR.
+    container_image = os.environ.get("LLMD_SPYRE_VLLM_IMAGE") or None
+    # The Route terminates TLS with the cluster ingress cert, which the test client does not trust.
+    insecure_tls = True
+    # Granite's tokenizer needs a longer prompt to fill full 64-token blocks.
+    prefix_cache_prompt = SPYRE_PREFIX_CACHE_PROMPT
+    # RHAIIS 3.6 single-card Granite-3.3-8b-Instruct profile (batch 32, context 4096),
+    # plus the Granite tool-call parser the shared OpenAI compatibility tests need.
+    vllm_args = "--max-model-len 4096 --max-num-seqs 32 --enable-auto-tool-choice --tool-call-parser granite"
+
+    @classmethod
+    def container_env(cls):
+        return super().container_env() + [
+            {"name": "VLLM_ADDITIONAL_ARGS", "value": cls.vllm_args},
+        ]
+
+    @classmethod
+    def container_resources(cls):
+        """Single-card Granite-3.3-8b-Instruct profile needs 100 GB of memory (RHAIIS 3.6 support table)."""
+        gpu_name = cls.gpu_resource_name()
+        return {
+            "limits": {"cpu": "8", "memory": "100Gi", gpu_name: "1"},
+            "requests": {"cpu": "4", "memory": "100Gi", gpu_name: "1"},
+        }
+
+
+class GraniteHfSpyreNoSchedulerConfig(GraniteHfSpyreConfig):
+    """Granite 3.3 8B Instruct via HuggingFace on IBM Spyre without an LLM-d scheduler."""
+
+    name = "llmisvc-granite-hf-spyre-no-scheduler"
+
+    @classmethod
+    def router_config(cls):
+        return {"route": {}}
+
+
 class TinyLlamaS3GpuConfig(GpuConfig):
     """TinyLlama via S3 bucket, GPU inference."""
 
@@ -148,6 +208,7 @@ class TinyLlamaS3GpuNoSchedulerConfig(TinyLlamaS3GpuConfig):
     """TinyLlama via S3 on GPU without an LLM-d scheduler."""
 
     name = "llm-gpu-no-scheduler"
+    validate_aws_config = True
 
     @classmethod
     def router_config(cls):

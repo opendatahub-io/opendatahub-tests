@@ -19,7 +19,7 @@ from utilities.resources.llm_inference_service import LLMInferenceService
 pytestmark = [
     pytest.mark.smoke,
     # TinyLlama CPU inference uses the vllm-cpu runtime image, which is not built for arm64
-    pytest.mark.usefixtures("skip_if_arm64_cluster_detected", "valid_aws_config"),
+    pytest.mark.usefixtures("skip_if_arm64_cluster_detected", "skip_if_ppc64le_cluster_detected", "valid_aws_config"),
 ]
 
 NAMESPACE = ns_from_file(file=__file__)

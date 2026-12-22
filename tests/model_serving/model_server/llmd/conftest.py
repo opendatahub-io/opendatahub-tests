@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from typing import Any, NamedTuple
@@ -39,6 +40,7 @@ from tests.model_serving.model_server.llmd.utils import (
 from tests.model_serving.model_server.utils import (
     create_oci_connection_secret,
     create_uri_connection_secret,
+    get_worker_architecture,
 )
 from utilities.constants import ModelStorage
 from utilities.infra import create_inference_token, s3_endpoint_secret, update_configmap_data
@@ -107,11 +109,18 @@ def llmd_health_check(
         LOGGER.info("Skipping LLMD health gate because selected tests include component_health marker")
         return
 
+    # RHCL (Kuadrant) and LWS are not available on ppc64le, so their checks are skipped there.
+    skip_rhcl_and_lws = get_worker_architecture(client=admin_client) == "ppc64le"
+    if skip_rhcl_and_lws:
+        LOGGER.info("ppc64le cluster detected, skipping RHCL (DSC dependencies, Kuadrant) and LWS health checks")
+
     checks: list[HealthCheckResult] = []
-    checks.extend(_check_llmd_dsc_dependencies(dsc_resource=dsc_resource))
+    if not skip_rhcl_and_lws:
+        checks.extend(_check_llmd_dsc_dependencies(dsc_resource=dsc_resource))
     checks.extend(_check_llmd_controller_deployments(admin_client=admin_client))
-    checks.extend(_check_llmd_lws_operator(admin_client=admin_client))
-    checks.extend(_check_llmd_kuadrant(admin_client=admin_client))
+    if not skip_rhcl_and_lws:
+        checks.extend(_check_llmd_lws_operator(admin_client=admin_client))
+        checks.extend(_check_llmd_kuadrant(admin_client=admin_client))
 
     passed, report = _format_health_report(checks=checks)
     if passed:
@@ -366,6 +375,10 @@ def llmisvc(
     fixture-resolved connection Secret name.
     """
     config_cls = bind_connection_overrides(request=request, config_cls=request.param.build(client=admin_client))
+    if getattr(request.param, "validate_aws_config", False):
+        # Fail fast on missing/expired AWS credentials for S3-backed configs only.
+        # Runs after build() so unsupported-accelerator skips are not turned into errors.
+        request.getfixturevalue(argname="valid_aws_config")
     namespace = unprivileged_model_namespace.name
 
     service_account = None
@@ -426,7 +439,8 @@ def tinyllama_local_model_cache(
         node_groups=[LOCAL_MODEL_NODE_GROUP_NAME],
         storage={"key": tinyllama_model_cache_download_secret.name},
     ) as cache:
-        wait_for_local_model_cache_nodes_downloaded(cache=cache, timeout=900)
+        timeout = int(os.environ.get("LLMD_MODEL_CACHE_TIMEOUT", "1800"))
+        wait_for_local_model_cache_nodes_downloaded(cache=cache, timeout=timeout)
         yield cache
 
 

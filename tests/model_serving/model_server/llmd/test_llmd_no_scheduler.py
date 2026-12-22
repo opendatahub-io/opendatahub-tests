@@ -1,6 +1,9 @@
 import pytest
 
-from tests.model_serving.model_server.llmd.llmd_configs import TinyLlamaS3GpuNoSchedulerConfig
+from tests.model_serving.model_server.llmd.llmd_configs import (
+    GraniteHfSpyreNoSchedulerConfig,
+    TinyLlamaS3GpuNoSchedulerConfig,
+)
 from tests.model_serving.model_server.llmd.utils import (
     ns_from_file,
     parse_completion_text,
@@ -16,12 +19,15 @@ NAMESPACE = ns_from_file(file=__file__)
 
 @pytest.mark.parametrize(
     "unprivileged_model_namespace, llmisvc",
-    [pytest.param({"name": NAMESPACE}, TinyLlamaS3GpuNoSchedulerConfig, id="no-scheduler")],
+    [
+        pytest.param({"name": NAMESPACE}, TinyLlamaS3GpuNoSchedulerConfig, id="no-scheduler"),
+        # Skips unless the cluster has Spyre nodes (opt-in via supported_accelerators).
+        pytest.param({"name": NAMESPACE}, GraniteHfSpyreNoSchedulerConfig, id="no-scheduler-spyre"),
+    ],
     indirect=True,
 )
-@pytest.mark.usefixtures("valid_aws_config")
 class TestLlmdNoScheduler:
-    """Deploy TinyLlama on GPU with the scheduler disabled and verify chat completions."""
+    """Deploy a model on GPU/Spyre with the scheduler disabled and verify chat completions."""
 
     def test_llmd_no_scheduler(
         self,

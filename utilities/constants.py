@@ -40,6 +40,7 @@ class ModelName:
     # LLM Models
     QWEN: str = "Qwen"
     TINYLLAMA: str = "TinyLlama"
+    GRANITE_3_3_8B_INSTRUCT: str = "granite-3.3-8b-instruct"
 
 
 class ModelAndFormat:
@@ -355,6 +356,7 @@ class ModelStorage:
         QWEN_7B_INSTRUCT: str = "s3://ods-ci-wisdom/Qwen2.5-7B-Instruct/"
         TINYLLAMA: str = "s3://ods-ci-wisdom/TinyLlama-1.1B-Chat-v1.0/"
         OPT_125M: str = "s3://ods-ci-wisdom/opt-125m/"
+        GRANITE_3_3_8B_INSTRUCT: str = "s3://ods-ci-wisdom/granite-3.3-8b-instruct/"
         ODS_CI_WISDOM_BUCKET: str = "ods-ci-wisdom"
         ODS_CI_WISDOM_REGION: str = "us-east-2"
         ODS_CI_WISDOM_ENDPOINT: str = "https://s3.us-east-2.amazonaws.com"
@@ -363,6 +365,7 @@ class ModelStorage:
         TINYLLAMA: str = "hf://TinyLlama/TinyLlama-1.1B-Chat-v1.0"
         OPT125M: str = "hf://facebook/opt-125m"
         QWEN_7B_INSTRUCT: str = "hf://Qwen/Qwen2.5-7B-Instruct"
+        GRANITE_3_3_8B_INSTRUCT: str = "hf://ibm-granite/granite-3.3-8b-instruct"
 
 
 class OCIRegistry:

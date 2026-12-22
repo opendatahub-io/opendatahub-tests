@@ -4,7 +4,10 @@ from ocp_resources.prometheus import Prometheus
 
 from tests.model_serving.model_server.llmd.api_compat import OpenAICompatibilityValidator
 from tests.model_serving.model_server.llmd.constants import SOAK_TEST_DURATION
-from tests.model_serving.model_server.llmd.llmd_configs import EstimatedPrefixCacheConfig
+from tests.model_serving.model_server.llmd.llmd_configs import (
+    EstimatedPrefixCacheConfig,
+    EstimatedPrefixCacheSpyreConfig,
+)
 from tests.model_serving.model_server.llmd.utils import (
     assert_prefix_cache_routing,
     get_llmd_inference_pool_pods,
@@ -30,13 +33,16 @@ pytestmark = [pytest.mark.llmd_gpu]
 
 @pytest.mark.parametrize(
     "unprivileged_model_namespace, llmisvc",
-    [pytest.param({"name": NAMESPACE}, EstimatedPrefixCacheConfig, id="estimated")],
+    [
+        pytest.param({"name": NAMESPACE}, EstimatedPrefixCacheConfig, id="estimated"),
+        # Skips unless the cluster has Spyre nodes (opt-in via supported_accelerators).
+        pytest.param({"name": NAMESPACE}, EstimatedPrefixCacheSpyreConfig, id="estimated-spyre"),
+    ],
     indirect=True,
 )
-@pytest.mark.usefixtures("valid_aws_config")
 class TestSingleNodeEstimatedPrefixCache:
-    """Deploy TinyLlama on GPU with 2 replicas and estimated prefix cache routing,
-    then verify cache hits via Prometheus metrics.
+    """Deploy a model on GPU/Spyre with 2 replicas and estimated prefix cache routing,
+    then verify routing and cache hits via Prometheus metrics.
     """
 
     def test_singlenode_estimated_prefix_cache(
@@ -73,9 +79,10 @@ class TestSingleNodeEstimatedPrefixCache:
 
         successful = send_prefix_cache_requests(
             llmisvc=llmisvc,
-            prompt=PREFIX_CACHE_PROMPT,
-            token=llmisvc_token,
+            prompt=config.prefix_cache_prompt or PREFIX_CACHE_PROMPT,
+            token=llmisvc_token if config.enable_auth else None,
             count=NUM_REQUESTS,
+            insecure=config.insecure_tls,
         )
 
         assert_prefix_cache_routing(
@@ -83,7 +90,8 @@ class TestSingleNodeEstimatedPrefixCache:
             llmisvc=llmisvc,
             pods=inferencepool_pods,
             expected_requests=successful,
-            block_size=EstimatedPrefixCacheConfig.block_size,
+            block_size=config.block_size,
+            verify_cache_hits=config.verify_cache_hits,
         )
 
     @pytest.mark.soak

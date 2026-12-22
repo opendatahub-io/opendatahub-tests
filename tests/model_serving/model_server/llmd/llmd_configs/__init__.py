@@ -1,5 +1,5 @@
 from .config_base import LLMISvcConfig
-from .config_estimated_prefix_cache import EstimatedPrefixCacheConfig
+from .config_estimated_prefix_cache import EstimatedPrefixCacheConfig, EstimatedPrefixCacheSpyreConfig
 from .config_fast_image import (
     SingleNodePDFast1Config,
     SingleNodePDFast2Config,
@@ -8,6 +8,8 @@ from .config_fast_image import (
 )
 from .config_kv_cache_offload import KvCacheCpuOffloadConfig, KvCacheDiskOffloadConfig
 from .config_models import (
+    GraniteHfSpyreConfig,
+    GraniteHfSpyreNoSchedulerConfig,
     Qwen3MoeDummyGpuConfig,
     TinyLlamaHfConfig,
     TinyLlamaHfConnectionConfig,
@@ -24,17 +26,25 @@ from .config_models import (
 )
 from .config_multinode_moe import MultinodeMoeDpEpConfig
 from .config_multinode_moe_dp_ep_prefill_decode import MultinodeMoeDpEpPrefillDecodeConfig
-from .config_precise_prefix_cache import PrecisePrefixCacheProducerConfig, PrecisePrefixCacheScorerConfig
+from .config_precise_prefix_cache import (
+    PrecisePrefixCacheProducerConfig,
+    PrecisePrefixCacheProducerSpyreConfig,
+    PrecisePrefixCacheScorerConfig,
+)
 from .config_singlenode_prefill_decode import SingleNodePrefillDecodeConfig
 
 __all__ = [
     "EstimatedPrefixCacheConfig",
+    "EstimatedPrefixCacheSpyreConfig",
+    "GraniteHfSpyreConfig",
+    "GraniteHfSpyreNoSchedulerConfig",
     "KvCacheCpuOffloadConfig",
     "KvCacheDiskOffloadConfig",
     "LLMISvcConfig",
     "MultinodeMoeDpEpConfig",
     "MultinodeMoeDpEpPrefillDecodeConfig",
     "PrecisePrefixCacheProducerConfig",
+    "PrecisePrefixCacheProducerSpyreConfig",
     "PrecisePrefixCacheScorerConfig",
     "Qwen3MoeDummyGpuConfig",
     "SingleNodePDFast1Config",

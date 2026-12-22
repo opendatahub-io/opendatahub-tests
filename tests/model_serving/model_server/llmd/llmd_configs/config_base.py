@@ -1,5 +1,8 @@
 """Base configuration class for LLMInferenceService resources."""
 
+import os
+from typing import Any
+
 import pytest
 import structlog
 from kubernetes.dynamic import DynamicClient
@@ -14,6 +17,7 @@ from tests.model_serving.model_server.llmd.utils import (
 from tests.model_serving.model_server.utils import (
     CONNECTION_PATH_ANNOTATION,
     CONNECTIONS_ANNOTATION,
+    get_worker_architecture,
     is_arm64_cluster,
     skip_test,
 )
@@ -22,6 +26,10 @@ from utilities.infra import is_disconnected_cluster
 from utilities.resources.llm_inference_service import LLMInferenceService
 
 LOGGER = structlog.get_logger(name=__name__)
+
+# Spyre LLMInferenceServiceConfig CRs share accelerator/topology annotations across architectures,
+# so the CR is chosen by its name suffix. Keys are kubernetes.io/arch values.
+SPYRE_CR_ARCH_SUFFIX = {"amd64": "x86", "ppc64le": "ppc64le", "s390x": "s390x"}
 
 
 class LLMISvcConfig:
@@ -122,6 +130,12 @@ class LLMISvcConfig:
     def template_volumes(cls):
         return None
 
+    _node_selector: dict[str, str] | None = None
+
+    @classmethod
+    def template_node_selector(cls) -> dict[str, str] | None:
+        return cls._node_selector
+
     @classmethod
     def worker_config(cls):
         return None
@@ -211,7 +225,7 @@ class CpuConfig(LLMISvcConfig):
     def build(cls, client: DynamicClient) -> type:
         """Resolve all cluster-dependent CPU configuration.
 
-        1. Skip on ARM64 clusters, where llm-d CPU inference is unsupported.
+        1. Skip on ARM64 and ppc64le clusters, where llm-d CPU inference is not enabled.
         2. Skip on disconnected clusters when the model storage is HuggingFace.
         3. Resolve the matching CPU ``LLMInferenceServiceConfig`` CR (base_refs).
         4. Return a derived config class with ``base_refs`` bound.
@@ -245,7 +259,16 @@ class CpuConfig(LLMISvcConfig):
                 pytrace=False,
             )
 
-        return cls.with_overrides(base_refs=[{"name": result.matched}])
+        overrides: dict[str, Any] = {"base_refs": [{"name": result.matched}]}
+        if get_worker_architecture(client=client) == "ppc64le":
+            ppc64le_image = (
+                os.environ.get("LLMD_CPU_PPC64LE_IMAGE")
+                or "registry.redhat.io/rhaii/vllm-cpu-pz-rhel9@sha256:f501128481850a44d3226edf59709550b079e6729eef4e293d05b07234dd11c9"
+            )
+            overrides["container_image"] = cls.container_image or ppc64le_image
+            overrides["_node_selector"] = {"kubernetes.io/arch": "ppc64le"}
+
+        return cls.with_overrides(**overrides)
 
     @classmethod
     def container_env(cls):
@@ -263,8 +286,8 @@ class CpuConfig(LLMISvcConfig):
     @classmethod
     def container_resources(cls):
         return {
-            "limits": {"cpu": "1", "memory": "10Gi"},
-            "requests": {"cpu": "100m", "memory": "8Gi"},
+            "limits": {"cpu": "4", "memory": "16Gi"},
+            "requests": {"cpu": "2", "memory": "8Gi"},
         }
 
 
@@ -297,6 +320,14 @@ class GpuConfig(LLMISvcConfig):
     # When True, pytest.skip instead of pytest.fail when no CR matches.
     # Fast image subclasses set this to True.
     optional_base_refs = False
+
+    # When True, the llmisvc fixture validates AWS credentials before deploying (S3-backed configs).
+    validate_aws_config = False
+
+    # Prefix-cache test knobs; accelerator-specific configs override them (e.g. Spyre).
+    verify_cache_hits = True
+    insecure_tls = False
+    prefix_cache_prompt = None
 
     # Resolved by _select_base_refs at build time; set explicitly to skip discovery.
     base_refs = None
@@ -442,25 +473,33 @@ class GpuConfig(LLMISvcConfig):
             ``[{"name": cr_name}]`` if a CR is selected, or ``[]`` for default CUDA.
         """
         is_nvidia = accelerator == Labels.Nvidia.NVIDIA_COM_GPU
+        name_regex = cls.accelerator_config_name_regex
 
         if is_nvidia and not cls.optional_base_refs:
             log_base_refs_selection(
                 accelerator=accelerator,
                 topology=cls.supported_topology,
-                name_regex=cls.accelerator_config_name_regex,
+                name_regex=name_regex,
             )
             return []
+
+        if accelerator == Labels.Spyre.SPYRE_COM_GPU:
+            architecture = get_worker_architecture(client=client)
+            suffix = SPYRE_CR_ARCH_SUFFIX.get(architecture)
+            if suffix is None:
+                skip_test(reason=f"No Spyre LLMInferenceServiceConfig for worker architecture {architecture!r}")
+            name_regex = rf"(?=.*ibm-spyre-{suffix}$){name_regex}"
 
         result = find_matching_llminferenceserviceconfig(
             client=client,
             accelerator=accelerator,
             topology=cls.supported_topology,
-            name_regex=cls.accelerator_config_name_regex,
+            name_regex=name_regex,
         )
         log_base_refs_selection(
             accelerator=accelerator,
             topology=cls.supported_topology,
-            name_regex=cls.accelerator_config_name_regex,
+            name_regex=name_regex,
             result=result,
         )
 
@@ -469,7 +508,7 @@ class GpuConfig(LLMISvcConfig):
 
         if cls.optional_base_refs:
             reason = (
-                f"No LLMInferenceServiceConfig CR matching '{cls.accelerator_config_name_regex}'\n"
+                f"No LLMInferenceServiceConfig CR matching '{name_regex}'\n"
                 f"  accelerator='{accelerator}' topology='{cls.supported_topology}'\n"
                 f"  optional_base_refs=True — skipping. See logs above for details."
             )

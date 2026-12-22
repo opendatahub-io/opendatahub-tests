@@ -235,6 +235,10 @@ def create_llmisvc_from_config(
     if volumes:
         template["volumes"] = volumes
 
+    node_selector = config_cls.template_node_selector()
+    if node_selector:
+        template["nodeSelector"] = node_selector
+
     prefill = config_cls.prefill_config()
     if prefill and service_account and "template" in prefill:
         prefill["template"]["serviceAccountName"] = service_account

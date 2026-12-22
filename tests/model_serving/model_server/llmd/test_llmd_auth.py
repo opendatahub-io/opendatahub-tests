@@ -6,7 +6,10 @@ from tests.model_serving.model_server.llmd.utils import (
     send_chat_completions,
 )
 
-pytestmark = [pytest.mark.tier1]
+pytestmark = [
+    pytest.mark.tier1,
+    pytest.mark.usefixtures("skip_if_ppc64le_cluster_detected"),
+]
 
 NAMESPACE = ns_from_file(file=__file__)
 

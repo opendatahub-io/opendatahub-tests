@@ -8,7 +8,7 @@ from kubernetes.dynamic import DynamicClient
 from ocp_resources.namespace import Namespace
 from ocp_resources.secret import Secret
 
-from tests.model_serving.model_server.utils import is_arm64_cluster
+from tests.model_serving.model_server.utils import is_arm64_cluster, is_ppc64le_cluster
 
 
 @pytest.fixture(scope="session")
@@ -26,6 +26,18 @@ def skip_if_arm64_cluster_detected(admin_client: DynamicClient) -> None:
     """
     if is_arm64_cluster(client=admin_client):
         pytest.skip(reason="arm64 cluster detected; test runtime is not supported on arm")
+
+
+@pytest.fixture(scope="session")
+def skip_if_ppc64le_cluster_detected(admin_client: DynamicClient) -> None:
+    """
+    Skip tests that are not supported on ppc64le clusters.
+
+    Args:
+        admin_client (DynamicClient): Kubernetes dynamic client.
+    """
+    if is_ppc64le_cluster(client=admin_client):
+        pytest.skip(reason="ppc64le cluster detected; test is not supported on ppc64le")
 
 
 @pytest.fixture(scope="session")
