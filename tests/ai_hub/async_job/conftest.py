@@ -1,23 +1,16 @@
-from typing import Any, Generator
 import json
+from collections.abc import Generator
+from typing import Any
 
 import pytest
-from kubernetes.dynamic import DynamicClient
-from kubernetes.dynamic.exceptions import ResourceNotFoundError
-from ocp_resources.job import Job
-
-from tests.ai_hub.async_job.constants import (
-    ASYNC_JOB_ANNOTATIONS,
-    ASYNC_JOB_LABELS,
-    ASYNC_UPLOAD_JOB_NAME,
-    MODEL_SYNC_CONFIG,
-    VOLUME_MOUNTS,
-)
-
 import shortuuid
-from pytest import FixtureRequest
-from pytest_testconfig import py_config
-
+from kubernetes.dynamic import DynamicClient
+from model_registry import ModelRegistry as ModelRegistryClient
+from model_registry.types import RegisteredModel
+from ocp_resources.config_map import ConfigMap
+from ocp_resources.deployment import Deployment
+from ocp_resources.job import Job
+from ocp_resources.model_registry_modelregistry_opendatahub_io import ModelRegistry
 from ocp_resources.namespace import Namespace
 from ocp_resources.pod import Pod
 from ocp_resources.role_binding import RoleBinding
@@ -25,18 +18,21 @@ from ocp_resources.route import Route
 from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.service_account import ServiceAccount
-from ocp_resources.model_registry_modelregistry_opendatahub_io import ModelRegistry
-from ocp_resources.config_map import ConfigMap
-from model_registry.types import RegisteredModel
-from model_registry import ModelRegistry as ModelRegistryClient
+from pytest import FixtureRequest
 
-from utilities.infra import create_ns
-from utilities.constants import OCIRegistry, Protocols, Labels, ApiGroups, SeaweedFs
-from utilities.general import b64_encoded_string
+from tests.ai_hub.async_job.constants import (
+    ASYNC_JOB_ANNOTATIONS,
+    ASYNC_JOB_LABELS,
+    ASYNC_UPLOAD_JOB_NAME,
+    MODEL_SYNC_CONFIG,
+    REPO_NAME,
+    VOLUME_MOUNTS,
+)
 from tests.ai_hub.async_job.utils import upload_test_model_to_s3_from_image
-from tests.ai_hub.utils import get_mr_service_by_label, get_endpoint_from_mr_service
-from tests.ai_hub.async_job.constants import REPO_NAME
-from utilities.general import get_s3_secret_dict
+from tests.ai_hub.utils import get_endpoint_from_mr_service, get_mr_service_by_label
+from utilities.constants import ApiGroups, Labels, OCIRegistry, Protocols, SeaweedFs
+from utilities.general import b64_encoded_string, get_s3_secret_dict
+from utilities.infra import create_ns
 
 
 @pytest.fixture(scope="class")
@@ -119,7 +115,8 @@ def async_upload_image(admin_client: DynamicClient) -> str:
     """
     Get the async upload image dynamically from the model-registry-operator-parameters ConfigMap.
 
-    This fetches the image from the cluster at runtime instead of using a hardcoded value.
+    Discovers the operator namespace by finding the model-registry-operator Deployment,
+    then reads the ConfigMap from that namespace.
 
     Args:
         admin_client: Kubernetes client for resource access
@@ -128,23 +125,31 @@ def async_upload_image(admin_client: DynamicClient) -> str:
         str: The async upload image URL from the ConfigMap
 
     Raises:
-        KeyError: If the ConfigMap or the required key doesn't exist
+        RuntimeError: If the model-registry-operator Deployment or ConfigMap is not found
+        KeyError: If the required key doesn't exist in the ConfigMap
     """
+    deployments = list(
+        Deployment.get(
+            dyn_client=admin_client,
+            label_selector="control-plane=model-registry-operator",
+        )
+    )
+    if not deployments:
+        raise RuntimeError("model-registry-operator Deployment not found in the cluster")
+
+    operator_namespace = deployments[0].namespace
+
     config_map = ConfigMap(
         client=admin_client,
         name="model-registry-operator-parameters",
-        namespace=py_config["applications_namespace"],
+        namespace=operator_namespace,
     )
-
     if not config_map.exists:
-        raise ResourceNotFoundError(
-            f"ConfigMap 'model-registry-operator-parameters' not found in namespace '{py_config['applications_namespace']}'"  # noqa: E501
+        raise RuntimeError(
+            f"ConfigMap 'model-registry-operator-parameters' not found in namespace '{operator_namespace}'"
         )
 
-    try:
-        return config_map.instance.data["IMAGES_JOBS_ASYNC_UPLOAD"]
-    except KeyError as e:
-        raise KeyError(f"Key 'IMAGES_JOBS_ASYNC_UPLOAD' not found in ConfigMap data: {e}") from e
+    return config_map.instance.data["IMAGES_JOBS_ASYNC_UPLOAD"]
 
 
 @pytest.fixture(scope="class")
@@ -437,7 +442,7 @@ def test_model_in_s3_from_image(
 @pytest.fixture(scope="class")
 def registered_model_from_image(
     request: FixtureRequest, model_registry_client: list[ModelRegistryClient]
-) -> Generator[RegisteredModel, None, None]:
+) -> Generator[RegisteredModel]:
     """Create a registered model for testing with KSERVE_MINIO_IMAGE data"""
     yield model_registry_client[0].register_model(
         name=request.param.get("model_name"),
