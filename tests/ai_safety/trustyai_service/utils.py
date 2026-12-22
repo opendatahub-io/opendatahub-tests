@@ -357,7 +357,7 @@ def _trustyai_pod_state_summary(client: DynamicClient, namespace: str, name: str
                 )
             summary.append(f"{pod.name} phase={pod_status.get('phase')} [{' '.join(containers) or 'no containers'}]")
         return "; ".join(summary)
-    except Exception as exc:  # noqa: BLE001 - diagnostics must not mask the rollout failure
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - diagnostics must not mask the rollout failure
         return f"pod state unavailable ({type(exc).__name__}: {exc})"
 
 

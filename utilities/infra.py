@@ -1441,7 +1441,7 @@ def check_internal_image_registry_available(admin_client: DynamicClient) -> bool
         is_available = management_state == "managed"
         LOGGER.info(f"Image registry management state: {management_state}, available: {is_available}")
         return is_available
-    except (ResourceNotFoundError, Exception) as error:  # noqa: BLE001
+    except (ResourceNotFoundError, Exception) as error:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.warning(f"Failed to check image registry config: {error}")
         return False
 

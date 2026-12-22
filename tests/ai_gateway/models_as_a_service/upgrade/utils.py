@@ -725,7 +725,7 @@ def verify_legacy_migration_inference(
                 break
     except TimeoutExpiredError as error:
         if isinstance(error.last_exp, requests.exceptions.SSLError):
-            raise AssertionError("Gateway TLS certificate verification failed") from None  # noqa: TRY004
+            raise AssertionError("Gateway TLS certificate verification failed") from None  # ruff: ignore[type-check-without-type-error]
         if last_status == 200:
             raise AssertionError("Inference did not return a valid upstream receipt") from None
         raise AssertionError(f"Inference did not become ready; last HTTP status: {last_status}") from None

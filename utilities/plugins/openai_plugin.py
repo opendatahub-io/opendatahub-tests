@@ -10,7 +10,7 @@ from urllib3.exceptions import InsecureRequestWarning
 from utilities.plugins.constant import OpenAIEnpoints, RestHeader
 
 urllib3.disable_warnings(category=InsecureRequestWarning)
-requests.packages  # noqa: B018
+requests.packages  # ruff: ignore[useless-expression]
 LOGGER = structlog.get_logger(name=__name__)
 
 MAX_RETRIES = 5
