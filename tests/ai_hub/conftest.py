@@ -252,7 +252,7 @@ def model_registry_operator_pod(admin_client: DynamicClient) -> Generator[Pod, A
     """Get the model registry operator pod."""
     deployments = list(
         Deployment.get(
-            dyn_client=admin_client,
+            client=admin_client,
             label_selector=f"control-plane={MR_OPERATOR_NAME}",
         )
     )
