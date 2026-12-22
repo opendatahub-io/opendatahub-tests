@@ -116,7 +116,7 @@ def users_persistent_volume_claim(
 
 
 @pytest.fixture(scope="function")
-def minimal_image(admin_client: DynamicClient) -> Generator[str]:
+def jupyter_universal_image(admin_client: DynamicClient) -> Generator[str]:
     """Provides a full image name of the Jupyter CPU (universal) workbench image (name:tag only, no registry prefix)."""
     image_name = "jupyter-universal-notebook"
     image_tag = py_config.get("workbench_image_tag")
@@ -134,13 +134,13 @@ def minimal_image(admin_client: DynamicClient) -> Generator[str]:
 def notebook_image(
     request: pytest.FixtureRequest,
     admin_client: DynamicClient,
-    minimal_image: str,
+    jupyter_universal_image: str,
 ) -> str:
     """Resolves the notebook image path.
 
     Priority:
     1. 'custom_image' provided via indirect parametrization
-    2. Default minimal image via ``resolve_notebook_image()``.
+    2. Default Jupyter universal image via ``resolve_notebook_image()``.
     """
     params = getattr(request, "param", {})
     custom_image = params.get("custom_image")
