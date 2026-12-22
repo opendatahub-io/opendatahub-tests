@@ -12,11 +12,13 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 from typing import Any
 
 import portforward
 import requests
 from ocp_resources.inference_service import InferenceService
+from simple_logger.logger import get_logger
 
 from tests.model_serving.model_runtime.triton.constant import ACCELERATOR_IDENTIFIER, TEMPLATE_MAP
 from tests.model_serving.model_runtime.triton.constant import (
@@ -29,9 +31,21 @@ from tests.model_serving.model_runtime.triton.constant import (
 from utilities.constants import KServeDeploymentType, Protocols
 from utilities.constants import Labels, RuntimeTemplates
 
+LOGGER = get_logger(name=__name__)
 
-def send_rest_request(url: str, input_data: dict[str, Any]) -> Any:
-    response = requests.post(url=url, json=input_data, verify=False, timeout=180)
+SERVERLESS_INFERENCE_RETRIES = 12
+SERVERLESS_INFERENCE_RETRY_DELAY = 10
+
+
+def send_rest_request(url: str, input_data: dict[str, Any], retries: int = 0, retry_delay: int = 10) -> Any:
+    for attempt in range(retries + 1):
+        response = requests.post(url=url, json=input_data, verify=False, timeout=180)
+        if response.status_code == 503 and attempt < retries:
+            LOGGER.info(f"Got 503 from {url}, retrying in {retry_delay}s (attempt {attempt + 1}/{retries + 1})")
+            time.sleep(retry_delay)
+            continue
+        response.raise_for_status()
+        return response.json()
     response.raise_for_status()
     return response.json()
 
@@ -123,7 +137,12 @@ def run_triton_inference(
     elif deployment_mode in (KServeDeploymentType.SERVERLESS, KServeDeploymentType.KNATIVE):
         base_url = isvc.instance.status.url.rstrip("/")
         if is_rest:
-            return send_rest_request(f"{base_url}{rest_endpoint}", input_data)
+            return send_rest_request(
+                f"{base_url}{rest_endpoint}",
+                input_data,
+                retries=SERVERLESS_INFERENCE_RETRIES,
+                retry_delay=SERVERLESS_INFERENCE_RETRY_DELAY,
+            )
         else:
             grpc_url = get_grpc_url(base_url=base_url, port=TRITON_GRPC_REMOTE_PORT)
             return send_grpc_request(grpc_url, input_data, root_dir, insecure=True)
