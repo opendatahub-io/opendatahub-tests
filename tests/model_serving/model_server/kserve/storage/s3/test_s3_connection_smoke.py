@@ -8,6 +8,7 @@ from tests.model_serving.model_server.kserve.storage.s3.constants import (
     MINIO_CONNECTION_DATA_CONNECTION_CONFIG,
     MINIO_INFERENCE_CONFIG,
     MINIO_RUNTIME_CONFIG,
+    MODEL_ENV_VARIABLES,
 )
 from tests.model_serving.model_server.kserve.storage.utils import assert_isvc_s3_fully_injected
 from utilities.constants import KServeDeploymentType, MinIo
@@ -17,7 +18,7 @@ pytestmark = [pytest.mark.smoke]
 
 
 @pytest.mark.parametrize(
-    "unprivileged_model_namespace, minio_pod, unprivileged_minio_data_connection, ovms_kserve_serving_runtime",
+    "unprivileged_model_namespace, minio_pod, unprivileged_minio_data_connection, mlserver_kserve_serving_runtime",
     [
         pytest.param(
             {"name": f"{MinIo.Metadata.NAME}-connection-smoke"},
@@ -44,7 +45,7 @@ class TestS3ConnectionSmoke:
         unprivileged_client: DynamicClient,
         unprivileged_model_namespace: Namespace,
         unprivileged_minio_data_connection: Secret,
-        ovms_kserve_serving_runtime: ServingRuntime,
+        mlserver_kserve_serving_runtime: ServingRuntime,
     ) -> None:
         """Test steps:
 
@@ -57,8 +58,9 @@ class TestS3ConnectionSmoke:
             namespace=unprivileged_model_namespace.name,
             deployment_mode=KServeDeploymentType.RAW_DEPLOYMENT,
             model_format=MINIO_INFERENCE_CONFIG["model-format"],
-            runtime=ovms_kserve_serving_runtime.name,
+            runtime=mlserver_kserve_serving_runtime.name,
             model_version=MINIO_INFERENCE_CONFIG["model-version"],
+            model_env_variables=MODEL_ENV_VARIABLES,
             connections=unprivileged_minio_data_connection.name,
             connection_path=MINIO_INFERENCE_CONFIG["model-dir"],
             wait=False,

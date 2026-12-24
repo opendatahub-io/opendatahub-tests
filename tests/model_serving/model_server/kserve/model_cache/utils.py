@@ -2,6 +2,7 @@
 
 import json
 import re
+import tempfile
 from string import Template
 from typing import Any
 
@@ -252,7 +253,11 @@ def verify_inference_on_each_predictor_pod(
     each pod verifies every replica serves the expected result.
     """
     runtime_config = inference_config[inference_type]["http"]
-    query_config = inference_config["default_query_model"][inference_type]
+    default_query_config = inference_config["default_query_model"]
+    if inference_config.get("support_multi_default_queries"):
+        query_config = default_query_config[inference_type]
+    else:
+        query_config = default_query_config
     body = Template(runtime_config["body"]).safe_substitute(query_input=json.dumps(query_config["query_input"]))
     header = Template(runtime_config["header"]).safe_substitute(model_name=isvc.name)
     endpoint = Template(runtime_config["endpoint"]).safe_substitute(model_name=isvc.name)
@@ -260,14 +265,29 @@ def verify_inference_on_each_predictor_pod(
 
     for pod in pods:
         port = pod.instance.spec.containers[0].ports[0].containerPort
-        with portforward.forward(
-            namespace=pod.namespace,
-            pod_or_service=pod.name,
-            from_port=port,
-            to_port=port,
+        with (
+            portforward.forward(
+                namespace=pod.namespace,
+                pod_or_service=pod.name,
+                from_port=port,
+                to_port=port,
+            ),
+            # The ResNet-50 body is ~750 KB; passing it as an inline curl argument exceeds the
+            # kernel's per-argument size limit (E2BIG), so it is streamed from a temp file.
+            tempfile.NamedTemporaryFile(mode="w", suffix=".json") as body_file,
         ):
+            body_file.write(body)
+            body_file.flush()
             _, output, _ = run_command(
-                command=["curl", "-s", "-H", header, "-d", body, f"http://localhost:{port}/{endpoint}"],
+                command=[
+                    "curl",
+                    "-s",
+                    "-H",
+                    header,
+                    "--data-binary",
+                    f"@{body_file.name}",
+                    f"http://localhost:{port}/{endpoint}",
+                ],
                 verify_stderr=False,
                 check=True,
                 timeout=Timeout.TIMEOUT_1MIN,

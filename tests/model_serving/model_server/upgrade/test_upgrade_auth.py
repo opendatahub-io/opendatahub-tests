@@ -7,6 +7,7 @@ from ocp_resources.service_account import ServiceAccount
 
 from tests.model_serving.model_server.upgrade.utils import (
     capture_isvc_baseline,
+    get_upgrade_isvc_inference_config,
     load_resource_baseline,
     save_baseline_to_configmap,
     verify_auth_enabled,
@@ -20,7 +21,6 @@ from utilities.constants import Protocols
 from utilities.inference_utils import Inference, UserInference
 from utilities.infra import create_inference_token
 from utilities.logger import RedactedString
-from utilities.manifests.openvino import OPENVINO_KSERVE_INFERENCE_CONFIG
 
 LOGGER = structlog.get_logger(name=__name__)
 AUTH_UPGRADE_NAMESPACE = "upgrade-auth-model-server"
@@ -50,7 +50,7 @@ class TestPreUpgradeAuthModelServer:
         """Verify authenticated model inference before upgrade"""
         verify_inference_response(
             inference_service=auth_inference_service_fixture,
-            inference_config=OPENVINO_KSERVE_INFERENCE_CONFIG,
+            inference_config=get_upgrade_isvc_inference_config(inference_service=auth_inference_service_fixture),
             inference_type=Inference.INFER,
             protocol=Protocols.HTTPS,
             use_default_query=True,
@@ -141,7 +141,7 @@ class TestPostUpgradeAuthModelServer:
         """Verify authenticated model inference after upgrade"""
         verify_inference_response(
             inference_service=auth_inference_service_fixture,
-            inference_config=OPENVINO_KSERVE_INFERENCE_CONFIG,
+            inference_config=get_upgrade_isvc_inference_config(inference_service=auth_inference_service_fixture),
             inference_type=Inference.INFER,
             protocol=Protocols.HTTPS,
             use_default_query=True,
@@ -156,7 +156,7 @@ class TestPostUpgradeAuthModelServer:
         """Verify unauthorized requests are rejected after upgrade"""
         inference = UserInference(
             inference_service=auth_inference_service_fixture,
-            inference_config=OPENVINO_KSERVE_INFERENCE_CONFIG,
+            inference_config=get_upgrade_isvc_inference_config(inference_service=auth_inference_service_fixture),
             inference_type=Inference.INFER,
             protocol=Protocols.HTTPS,
         )
@@ -187,7 +187,7 @@ class TestPostUpgradeAuthModelServer:
         token = RedactedString(value=create_inference_token(model_service_account=auth_service_account_fixture))
         verify_inference_response(
             inference_service=auth_inference_service_fixture,
-            inference_config=OPENVINO_KSERVE_INFERENCE_CONFIG,
+            inference_config=get_upgrade_isvc_inference_config(inference_service=auth_inference_service_fixture),
             inference_type=Inference.INFER,
             protocol=Protocols.HTTPS,
             use_default_query=True,
