@@ -6,10 +6,10 @@ from ocp_resources.resource import ResourceEditor
 
 from tests.ai_gateway.models_as_a_service.maas_subscription.utils import chat_payload_for_url, poll_expected_status
 from tests.ai_gateway.models_as_a_service.observability.constants import (
-    USAGE_LOGS_CACHE_HIT_PROMPT,
     USAGE_LOGS_INFERENCE_CALLS,
     USAGE_LOGS_RATE_LIMIT_MAX_CALLS,
     USAGE_LOGS_RATE_LIMIT_TOKENS_PER_MINUTE,
+    build_cache_hit_prompt,
 )
 from tests.ai_gateway.models_as_a_service.observability.utils import (
     TokenTypeTotals,
@@ -33,6 +33,13 @@ from utilities.general import generate_random_name
 from utilities.resources.maastenantconfig import MaasTenantConfig
 
 
+# vLLM reports cache-write tokens (usage.prompt_tokens_details.created_cache_tokens) only from 0.26.0,
+# which SharedImages.VLLM_CPU does not provide, so these tests run the product-shipped CPU image.
+@pytest.mark.parametrize(
+    "maas_inference_service_tinyllama_modelcar",
+    [pytest.param({"csv_image_name": "rhaii_vllm_cpu_image"}, id="test_product_vllm_cpu_image")],
+    indirect=True,
+)
 @pytest.mark.usefixtures(
     "maas_inference_service_tinyllama_modelcar",
     "minimal_subscription_for_modelcar",
@@ -58,7 +65,7 @@ class TestMaaSUsageLogsInference:
         """Given usage logs are configured in DSCI and usageLogging is disabled on Config/default,
         when non-streaming inference requests are sent through the MaaS gateway, then the request
         count, successful request count, and total tokens logged in Loki for the model increase by
-        exactly the expected deltas, and the prompt (input), completion (output), and cached token
+        exactly the expected deltas, and the prompt (input), completion (output), cached, and cache-write token
         totals logged in Loki increase by exactly the deltas reported by the responses' usage
         objects.
 
@@ -88,9 +95,13 @@ class TestMaaSUsageLogsInference:
                 logged_model=logged_model,
                 call_count=USAGE_LOGS_INFERENCE_CALLS,
                 log_prefix="MaaS usage-logs",
-                prompt_text=USAGE_LOGS_CACHE_HIT_PROMPT,
+                prompt_text=build_cache_hit_prompt(),
             )
 
+            assert call_totals.cache_write_tokens > 0, (
+                "Expected the first call with a fresh unique prompt to report cache-write tokens "
+                "(usage.prompt_tokens_details.created_cache_tokens > 0), got 0 across all calls"
+            )
             assert call_totals.cached_tokens > 0, (
                 f"Expected at least one of the {USAGE_LOGS_INFERENCE_CALLS} identical-prompt "
                 "inference calls to report a vLLM prefix-cache hit "
@@ -117,6 +128,7 @@ class TestMaaSUsageLogsInference:
                     prompt_tokens=token_types_before.prompt_tokens + call_totals.prompt_tokens,
                     completion_tokens=token_types_before.completion_tokens + call_totals.completion_tokens,
                     cached_tokens=token_types_before.cached_tokens + call_totals.cached_tokens,
+                    cache_write_tokens=token_types_before.cache_write_tokens + call_totals.cache_write_tokens,
                 ),
             )
 
@@ -134,7 +146,7 @@ class TestMaaSUsageLogsInference:
         when streaming (SSE) inference requests are sent through the MaaS gateway with
         stream_options.include_usage, then the request count, successful request count, and total
         tokens logged in Loki for the model increase by exactly the deltas reported by each
-        stream's terminal usage event, and the prompt (input), completion (output), and cached
+        stream's terminal usage event, and the prompt (input), completion (output), cached, and cache-write
         token totals logged in Loki increase by exactly the deltas from those same events.
 
         Verifies the streaming branch of the usage-logs path: json_to_metadata cannot parse
@@ -161,13 +173,15 @@ class TestMaaSUsageLogsInference:
             expected_prompt_tokens = 0
             expected_completion_tokens = 0
             expected_cached_tokens = 0
+            cache_hit_prompt = build_cache_hit_prompt()
+            expected_cache_write_tokens = 0
             for call_index in range(USAGE_LOGS_INFERENCE_CALLS):
                 streaming_usage = verify_streaming_chat_completions(
                     request_session_http=request_session_http,
                     model_url=usage_logs_model_url,
                     headers=usage_logs_maas_headers,
                     model_id=request_model_id,
-                    prompt_text=USAGE_LOGS_CACHE_HIT_PROMPT,
+                    prompt_text=cache_hit_prompt,
                     log_prefix=f"MaaS usage-logs streaming [{call_index + 1}/{USAGE_LOGS_INFERENCE_CALLS}]",
                 )
                 assert streaming_usage.model == logged_model, (
@@ -178,7 +192,12 @@ class TestMaaSUsageLogsInference:
                 expected_prompt_tokens += streaming_usage.prompt_tokens
                 expected_completion_tokens += streaming_usage.completion_tokens
                 expected_cached_tokens += streaming_usage.cached_tokens
+                expected_cache_write_tokens += streaming_usage.cache_write_tokens
 
+            assert expected_cache_write_tokens > 0, (
+                "Expected the first streamed call with a fresh unique prompt to report cache-write tokens "
+                "(usage.prompt_tokens_details.created_cache_tokens > 0), got 0 across all calls"
+            )
             assert expected_cached_tokens > 0, (
                 f"Expected at least one of the {USAGE_LOGS_INFERENCE_CALLS} identical-prompt "
                 "streaming calls to report a vLLM prefix-cache hit "
@@ -206,6 +225,7 @@ class TestMaaSUsageLogsInference:
                     prompt_tokens=token_types_before.prompt_tokens + expected_prompt_tokens,
                     completion_tokens=token_types_before.completion_tokens + expected_completion_tokens,
                     cached_tokens=token_types_before.cached_tokens + expected_cached_tokens,
+                    cache_write_tokens=token_types_before.cache_write_tokens + expected_cache_write_tokens,
                 ),
                 timeout_context="after streaming inference calls",
             )
