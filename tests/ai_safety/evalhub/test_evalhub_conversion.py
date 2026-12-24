@@ -19,6 +19,7 @@ from tests.ai_safety.evalhub.utils import EvalHubV1, EvalHubV1Alpha1
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_evalhub_crd_serves_both_versions(
     admin_client: DynamicClient,
 ) -> None:
@@ -38,6 +39,7 @@ def test_evalhub_crd_serves_both_versions(
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_evalhub_crd_conversion_strategy_is_webhook(
     admin_client: DynamicClient,
 ) -> None:
