@@ -115,6 +115,21 @@ ONNX_RESNET50_REST_INPUT_QUERY: dict[str, Any] = {
 }
 
 
+# Single-row iris query for multi-model resident sets: each model in the
+# shared bucket's mlserver/model_repository variants answers this input, so
+# one payload exercises every resident model (see multi_model suite).
+SKLEARN_IRIS_REST_INPUT_QUERY: dict[str, Any] = {
+    "inputs": [
+        {
+            "name": "predict",
+            "shape": [1, 4],
+            "datatype": "FP32",
+            "data": [[5.1, 3.5, 1.4, 0.2]],
+        }
+    ],
+}
+
+
 MODEL_CONFIGS: dict[str, dict[str, Any]] = {
     ModelFormat.LIGHTGBM: {
         "model_name": ModelFormat.LIGHTGBM,

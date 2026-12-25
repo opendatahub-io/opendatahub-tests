@@ -24,6 +24,10 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.pod import ExecOnPodError, Pod
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
+from tests.model_serving.model_runtime.mlserver.constant import (
+    PREDICT_RESOURCES,
+    SKLEARN_IRIS_REST_INPUT_QUERY,
+)
 from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     CREDENTIAL_FAILURE_TIMEOUT_SEC,
     ISVC_READY_TIMEOUT_SEC,
@@ -38,18 +42,17 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     S3_PATH_MISSING_ARTIFACT,
     S3_PATH_ONE_FAILED,
     S3_PATH_UNSUPPORTED_IMPL,
-    SKLEARN_IRIS_PAYLOAD,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     KSERVE_CONTAINER,
     get_isvc_pod,
-    get_pod_env_var,
-    get_pod_probe,
+    json_safe,
     v2_health,
     v2_infer,
     v2_repository_index,
     wait_for_isvc_container,
 )
+from tests.model_serving.model_runtime.mlserver.utils import get_kserve_env_var, get_optional_probe
 from utilities.constants import KServeDeploymentType
 from utilities.infra import get_pods_by_isvc_label
 
@@ -89,6 +92,9 @@ _RUNTIME_PARAM = pytest.mark.parametrize(
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-model-isvc",
+                "enable_external_route": True,
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
             },
             {"pvc-size": MULTI_MODEL_PVC_SIZE},
@@ -142,14 +148,14 @@ class TestErrorIsolation:
         # Verify 3 other models are unaffected
         isolation_models = ["xgb-classifier-1", "lgbm-classifier-1", "onnx-iris-1"]
         for model_name in isolation_models:
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, (
                 f"Isolation check: {model_name} returned HTTP {result['http_code']}, expected 200"
             )
             assert len(result["body"].get("outputs", [])) > 0, f"Isolation check: {model_name} has empty outputs"
 
         # Verify recovery with valid request
-        recover_result = v2_infer(pod=pod, model_name="sklearn-iris-1", payload=SKLEARN_IRIS_PAYLOAD)
+        recover_result = v2_infer(pod=pod, model_name="sklearn-iris-1", payload=SKLEARN_IRIS_REST_INPUT_QUERY)
         assert recover_result["http_code"] == 200, (
             f"Recovery request returned HTTP {recover_result['http_code']}, expected 200"
         )
@@ -205,7 +211,7 @@ class TestHealthProbesDegraded:
             LOGGER.info(
                 "Empty storage container state before probing",
                 name=cs.get("name"),
-                state=cs.get("state"),
+                state=json_safe(cs.get("state")),
                 ready=cs.get("ready"),
             )
 
@@ -230,15 +236,15 @@ class TestHealthProbesDegraded:
             "CHECK_REPOSITORY_POPULATED",
         ):
             try:
-                value = get_pod_env_var(pod=pod, var_name=var_name)
+                value = get_kserve_env_var(pod=pod, var_name=var_name)
                 LOGGER.info("Empty storage env var", name=var_name, value=value)
             except (AttributeError, TypeError):  # fmt: skip
                 LOGGER.info("Could not read env var (container may not be running)", name=var_name)
 
         # Record probe config and pod conditions
         for probe_type in ("startupProbe", "livenessProbe", "readinessProbe"):
-            probe = get_pod_probe(pod=pod, probe_type=probe_type)
-            LOGGER.info("Empty storage probe", probe_type=probe_type, config=probe)
+            probe = get_optional_probe(pod=pod, probe_type=probe_type)
+            LOGGER.info("Empty storage probe", probe_type=probe_type, config=json_safe(probe))
 
         conditions = pod.instance.status.get("conditions", [])
         for condition in conditions:
@@ -246,7 +252,7 @@ class TestHealthProbesDegraded:
 
         container_statuses = pod.instance.status.get("containerStatuses", [])
         for cs in container_statuses:
-            LOGGER.info("Empty storage container status", name=cs.get("name"), state=cs.get("state"))
+            LOGGER.info("Empty storage container status", name=cs.get("name"), state=json_safe(cs.get("state")))
 
     @pytest.mark.dependency(name="TC-NEG-003")
     @pytest.mark.parametrize(
@@ -259,6 +265,9 @@ class TestHealthProbesDegraded:
             pytest.param(
                 {
                     "name": "one-failed-model-isvc",
+                    "enable_external_route": True,
+                    "attach_model_service_account": True,
+                    "resources": PREDICT_RESOURCES["resources"],
                     "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                     "wait": False,
                     "wait_for_predictor_pods": False,
@@ -379,7 +388,7 @@ class TestHealthProbesDegraded:
             "MLSERVER_LOAD_MODELS_AT_STARTUP",
             "CHECK_REPOSITORY_POPULATED",
         ):
-            value = get_pod_env_var(pod=pod, var_name=var_name)
+            value = get_kserve_env_var(pod=pod, var_name=var_name)
             LOGGER.info("One-failed-model env var", name=var_name, value=value)
 
         # Repository index should show 9 models (the failed one absent)
@@ -405,6 +414,9 @@ class TestMalformedConfiguration:
             pytest.param(
                 {
                     "name": "malformed-settings-isvc",
+                    "enable_external_route": True,
+                    "attach_model_service_account": True,
+                    "resources": PREDICT_RESOURCES["resources"],
                     "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                     "wait": False,
                     "wait_for_predictor_pods": False,
@@ -482,7 +494,7 @@ class TestMalformedConfiguration:
 
         # Valid models should serve
         for model_name in ("sklearn-iris-1", "xgb-classifier-1"):
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, f"{model_name} inference returned HTTP {result['http_code']}"
 
         # Pod should still be running
@@ -500,6 +512,9 @@ class TestMalformedConfiguration:
             pytest.param(
                 {
                     "name": "unsupported-impl-isvc",
+                    "enable_external_route": True,
+                    "attach_model_service_account": True,
+                    "resources": PREDICT_RESOURCES["resources"],
                     "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                     "wait": False,
                     "wait_for_predictor_pods": False,
@@ -582,7 +597,7 @@ class TestMalformedConfiguration:
 
         # Valid models should serve
         for model_name in ("sklearn-iris-1", "xgb-classifier-1"):
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, f"{model_name} inference returned HTTP {result['http_code']}"
 
         # Pod should still be running
@@ -607,6 +622,8 @@ class TestResourceExhaustion:
             pytest.param(
                 {
                     "name": "resource-exhaustion-isvc",
+                    "enable_external_route": True,
+                    "attach_model_service_account": True,
                     "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                     "wait": False,
                     "wait_for_predictor_pods": False,
@@ -727,6 +744,9 @@ class TestMissingArtifacts:
             pytest.param(
                 {
                     "name": "missing-artifact-isvc",
+                    "enable_external_route": True,
+                    "attach_model_service_account": True,
+                    "resources": PREDICT_RESOURCES["resources"],
                     "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                     "wait": False,
                     "wait_for_predictor_pods": False,
@@ -848,11 +868,11 @@ class TestMissingArtifacts:
 
         # Valid models should serve
         for model_name in ("sklearn-iris-1", "xgb-classifier-1"):
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, f"{model_name} inference returned HTTP {result['http_code']}"
 
         # Inference to missing-model should fail
-        missing_result = v2_infer(pod=pod, model_name="missing-model", payload=SKLEARN_IRIS_PAYLOAD)
+        missing_result = v2_infer(pod=pod, model_name="missing-model", payload=SKLEARN_IRIS_REST_INPUT_QUERY)
         assert missing_result["http_code"] != 200, (
             f"missing-model inference should not return 200, got {missing_result['http_code']}"
         )
@@ -914,7 +934,7 @@ class TestInvalidCredentials:
                 LOGGER.info(
                     "Invalid credentials container status",
                     name=cs.get("name"),
-                    state=cs.get("state"),
+                    state=json_safe(cs.get("state")),
                 )
 
             # Try health check (should fail)
