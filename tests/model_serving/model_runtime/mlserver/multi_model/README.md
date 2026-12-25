@@ -12,12 +12,20 @@ Validates the 10-model static resident set (3 sklearn, 2 xgboost, 2 lightgbm, 3 
 
 The suite sources model artifacts from the shared QE bucket (the same bucket used by `mlserver/s3`, `mlserver/gpu`, etc.) via `MODELS_S3_BUCKET_*` + `s3_models_storage_uri`. Six prefixes must be staged in the bucket (populated via the existing QE population process; no model data is committed to the repo):
 
-* `mlserver/model_repository/` — 10-model happy path (sklearn-iris-{1..3}, xgb-classifier-{1,2}, lgbm-classifier-{1,2}, onnx-iris-{1..3})
-* `mlserver/multi_version/` — shared-model `v1.0` + `v2.0` for name/version disambiguation
-* `mlserver/one_failed_model/` — 9 valid + 1 bad artifact reference (`nonexistent.joblib`) for error isolation
-* `mlserver/malformed_settings/` — 2 valid + `bad-model` with broken JSON
-* `mlserver/unsupported_impl/` — 2 valid + `custom.MyModel` (`custom-model/`)
-* `mlserver/missing_artifact/` — 2 valid + `missing-model` (`nonexistent.joblib`)
+All scenario prefixes live under one dedicated namespace, separate from the
+single-model dirs the other mlserver suites use under `mlserver/model_repository/`:
+
+```text
+mlserver/multi_model_repository/
+├── resident_set/        — 10-model happy path (sklearn-iris-{1..3}, xgb-classifier-{1,2},
+│                          lgbm-classifier-{1,2}, onnx-iris-{1..3}); also serves the CUDA,
+│                          single-model regression, and fleet subsets
+├── multi_version/       — shared-model v1.0 + v2.0 for name/version disambiguation
+├── one_failed_model/    — 9 valid + 1 bad artifact reference (nonexistent.joblib)
+├── malformed_settings/  — 2 valid + bad-model with broken JSON
+├── unsupported_impl/    — 2 valid + custom.MyModel (custom-model/)
+└── missing_artifact/    — 2 valid + missing-model (nonexistent.joblib)
+```
 
 `one_failed_model` and `missing_artifact` intentionally share the same failure artifact (`./nonexistent.joblib`) to cover different model-set sizes (10 vs 3) — keep both prefixes.
 
@@ -68,5 +76,12 @@ The suite reuses the shared `mlserver_serving_runtime`, `mlserver_pvc_inference_
 `mlserver_pvc_downloaded_model_data` fixtures. The local `multi_model/conftest.py`
 only holds scenarios that cannot be expressed as fixture parameters.
 
-Fleet tests (`multi_model_fleet`) share one `RWO` `PVC` across 5 `InferenceServices`. See the
-docstring in `multi_model/conftest.py` for the single-node / `RWX` caveat on multi-node clusters.
+Fleet tests (`TC-NFR-002`) size themselves to measured free capacity (min 10:1 single:multi,
+up to the AC-18 full scale of 50:5) and fail loudly when the cluster is too small — see
+`get_fleet_sizes`. The `FLEET_RESOURCE_PROFILE` env var selects the fleet sizing profile:
+`production` (default) uses the suite-standard 1 CPU / 2Gi requests so the efficiency evidence
+represents standard deployments; `compact` uses measured-need sizing for capacity-constrained
+clusters. The active profile and achieved fleet sizes are recorded with the capacity plan. The
+multi-model fleet stages from `S3` (each ISVC self-stages via its own storage-initializer),
+matching the single-model fleet's storage choice; the `PVC` path is validated for the
+single-replica reader scenario by the E2E suite, per the STRAT's storage boundary.

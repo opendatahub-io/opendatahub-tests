@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 import structlog
+from kubernetes.client.rest import ApiException
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.cluster_version import ClusterVersion
 from ocp_resources.inference_service import InferenceService
@@ -27,6 +28,7 @@ from ocp_resources.service_account import ServiceAccount
 from ocp_resources.serving_runtime import ServingRuntime
 from semver import Version
 from syrupy.extensions.json import JSONSnapshotExtension
+from timeout_sampler import TimeoutExpiredError
 
 from tests.model_serving.model_runtime.mlserver.constant import (
     MLSERVER_ACCELERATOR_IDENTIFIER,
@@ -49,6 +51,13 @@ from utilities.serving_runtime import ServingRuntimeFromTemplate
 LOGGER = structlog.get_logger(name=__name__)
 
 
+@pytest.fixture(scope="session")
+def skip_if_no_gpu_for_mlserver(supported_accelerator_type: str | None) -> None:
+    """Fail if no GPU accelerator configured for MLServer GPU tests."""
+    if not supported_accelerator_type or supported_accelerator_type.lower() != "nvidia":
+        pytest.fail(f"MLServer GPU tests require nvidia accelerator, got: {supported_accelerator_type}")
+
+
 def _get_completed_ocp_version() -> Version | None:
     """Return the OCP version of the latest completed update, or None on failure."""
     kubeconfig = os.environ.get("KUBECONFIG", os.path.expanduser("~/.kube/config"))
@@ -61,7 +70,7 @@ def _get_completed_ocp_version() -> Version | None:
         for entry in cluster_version.instance.status.history or []:
             if entry.state == "Completed":
                 return Version.parse(version=str(entry.version))
-    except ValueError, TypeError, AttributeError, OSError:
+    except ValueError, TypeError, AttributeError, OSError, ApiException, TimeoutExpiredError:
         LOGGER.warning("Could not determine OCP version during collection, keeping model car tests")
 
     return None
@@ -315,29 +324,38 @@ def mlserver_pvc_inference_service(
     mlserver_serving_runtime: ServingRuntime,
     mlserver_model_pvc: PersistentVolumeClaim,
     mlserver_pvc_downloaded_model_data: str,
-    mlserver_model_service_account: ServiceAccount,
     supported_accelerator_type: str | None,
 ) -> Generator[InferenceService, Any, Any]:
     """Create an MLServer InferenceService using PVC storage.
+
+    Preserves the deployment shape this fixture had in ``pvc/conftest.py``:
+    predictor resources and the bucket service account are opt-in via
+    params, so the pvc suite keeps its original behavior.
 
     Args:
         request: Pytest request with parameters:
             - name: InferenceService name
             - deployment_mode: Deployment mode (default: STANDARD)
             - enable_external_route: Expose the ISVC through a route
-            - resources: Optional resource override
+            - resources: Optional predictor resource requests/limits; when
+              unset no resources are set, unless gpu_count requires them
+            - gpu_count: Optional GPU count (default: 0); when > 0 the
+              resources default to PREDICT_RESOURCES plus the GPU allocation
+            - attach_model_service_account: Attach the bucket service
+              account to the predictor (default: False)
             - labels: Optional labels
+            - model_env_variables: Optional model container env variables
             - wait: Wait for the ISVC to become ready
             - wait_for_predictor_pods: Wait for predictor pods
             - timeout: Optional timeout in seconds
             - min_replicas / min-replicas: Optional minimum replicas (both
               spellings accepted, min_replicas takes precedence)
-        admin_client: Kubernetes admin client
+        admin_client: Kubernetes dynamic client
         model_namespace: Namespace for the InferenceService
         mlserver_serving_runtime: MLServer runtime
         mlserver_model_pvc: PVC containing the model
         mlserver_pvc_downloaded_model_data: Model path within the PVC
-        mlserver_model_service_account: Service account for the predictor
+        supported_accelerator_type: Accelerator type from CLI (e.g., 'nvidia')
 
     Yields:
         InferenceService: Created InferenceService resource
@@ -346,13 +364,13 @@ def mlserver_pvc_inference_service(
     deployment_mode = params.get("deployment_mode", KServeDeploymentType.STANDARD)
     storage_uri = f"pvc://{mlserver_model_pvc.name}/{mlserver_pvc_downloaded_model_data}"
 
+    resources: dict[str, dict[str, str]] | None = None
     if params.get("resources"):
-        resources = copy.deepcopy(params["resources"])
-    else:
-        resources = copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
+        resources = copy.deepcopy(cast(dict[str, dict[str, str]], params["resources"]))
 
     gpu_count = params.get("gpu_count", 0)
     if gpu_count > 0:
+        resources = resources or copy.deepcopy(cast(dict[str, dict[str, str]], PREDICT_RESOURCES["resources"]))
         accelerator = (supported_accelerator_type or "").lower()
         identifier = MLSERVER_ACCELERATOR_IDENTIFIER.get(accelerator, Labels.Nvidia.NVIDIA_COM_GPU)
         resources["requests"][identifier] = gpu_count
@@ -367,13 +385,17 @@ def mlserver_pvc_inference_service(
         "model_format": params.get(
             "model_format", mlserver_serving_runtime.instance.spec.supportedModelFormats[0].name
         ),
-        "model_service_account": mlserver_model_service_account.name,
         "deployment_mode": deployment_mode,
         "external_route": params.get("enable_external_route", False),
-        "resources": resources,
         "wait": params.get("wait", True),
         "wait_for_predictor_pods": params.get("wait_for_predictor_pods", True),
     }
+
+    if resources is not None:
+        isvc_kwargs["resources"] = resources
+
+    if params.get("attach_model_service_account", False):
+        isvc_kwargs["model_service_account"] = request.getfixturevalue(argname="mlserver_model_service_account").name
 
     if params.get("labels"):
         isvc_kwargs["labels"] = copy.deepcopy(params["labels"])

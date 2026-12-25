@@ -22,31 +22,36 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.network_policy import NetworkPolicy
 from ocp_resources.route import Route
 
+from tests.model_serving.model_runtime.mlserver.constant import (
+    LOCALHOST_URL,
+    PREDICT_RESOURCES,
+    SKLEARN_IRIS_REST_INPUT_QUERY,
+)
 from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
-    FLEET_MULTI_COUNT,
-    FLEET_SINGLE_COUNT,
+    FLEET_SINGLE_MIN,
     MULTI_MODEL_COUNT,
     MULTI_MODEL_NFR_NS,
     MULTI_MODEL_PVC_SIZE,
     S3_PATH_10_MODEL,
     SINGLE_MODEL_COUNT,
-    SKLEARN_IRIS_PAYLOAD,
     V2_INFER_PATH,
     V2_LOAD_PATH,
     V2_UNLOAD_PATH,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
+    KSERVE_CONTAINER,
     collect_fleet_resource_requests,
     collect_pod_resource_requests,
     exec_curl_external,
     exec_in_pod,
     get_isvc_pod,
+    json_safe,
     v2_infer,
     v2_infer_timed,
     v2_repository_index,
 )
 from tests.model_serving.model_server.kserve.ingress.utils import create_curl_pod
-from utilities.constants import KServeDeploymentType
+from utilities.constants import KServeDeploymentType, Ports
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -72,10 +77,13 @@ pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_conf
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
-            {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"model-dir": f"{S3_PATH_10_MODEL}/sklearn-iris-1"},
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-model-isvc",
+                "enable_external_route": True,
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
             },
             {"pvc-size": MULTI_MODEL_PVC_SIZE},
@@ -112,7 +120,7 @@ class TestPSAPBenchmark:
         # when MLSERVER_PARALLEL_WORKERS is unset, so both None and "1" are valid.
         multi_pod = get_isvc_pod(admin_client=admin_client, isvc=mlserver_pvc_inference_service)
         containers = multi_pod.instance.spec.get("containers", [])
-        predictor_containers = [c for c in containers if c.get("name") == "kserve-container"]
+        predictor_containers = [c for c in containers if c.get("name") == KSERVE_CONTAINER]
         assert predictor_containers, "No kserve-container found in pod spec"
         predictor_env = {e.get("name"): e.get("value") for e in predictor_containers[0].get("env", [])}
         parallel_workers = predictor_env.get("MLSERVER_PARALLEL_WORKERS")
@@ -146,14 +154,14 @@ class TestPSAPBenchmark:
         baseline_result = v2_infer(
             pod=baseline_pod,
             model_name=baseline_model_name,
-            payload=SKLEARN_IRIS_PAYLOAD,
+            payload=SKLEARN_IRIS_REST_INPUT_QUERY,
         )
         assert baseline_result["http_code"] == 200, f"Baseline inference returned HTTP {baseline_result['http_code']}"
 
         multi_result = v2_infer(
             pod=multi_pod,
             model_name="sklearn-iris-1",
-            payload=SKLEARN_IRIS_PAYLOAD,
+            payload=SKLEARN_IRIS_REST_INPUT_QUERY,
         )
         assert multi_result["http_code"] == 200, f"Multi-model inference returned HTTP {multi_result['http_code']}"
 
@@ -165,7 +173,7 @@ class TestPSAPBenchmark:
             resp, latency = v2_infer_timed(
                 pod=baseline_pod,
                 model_name=baseline_model_name,
-                payload=SKLEARN_IRIS_PAYLOAD,
+                payload=SKLEARN_IRIS_REST_INPUT_QUERY,
             )
             assert resp["http_code"] == 200, f"Benchmark baseline request failed: HTTP {resp['http_code']}"
             baseline_latencies.append(latency)
@@ -175,7 +183,7 @@ class TestPSAPBenchmark:
             resp, latency = v2_infer_timed(
                 pod=multi_pod,
                 model_name="sklearn-iris-1",
-                payload=SKLEARN_IRIS_PAYLOAD,
+                payload=SKLEARN_IRIS_REST_INPUT_QUERY,
             )
             assert resp["http_code"] == 200, f"Benchmark multi-model request failed: HTTP {resp['http_code']}"
             multi_latencies.append(latency)
@@ -223,16 +231,12 @@ class TestPSAPBenchmark:
         "model_namespace",
         "s3_models_storage_uri",
         "mlserver_serving_runtime",
-        "mlserver_model_pvc",
-        "mlserver_pvc_downloaded_model_data",
     ),
     [
         pytest.param(
             {"name": MULTI_MODEL_NFR_NS},
-            {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"model-dir": f"{S3_PATH_10_MODEL}/sklearn-iris-1"},
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
-            {"pvc-size": MULTI_MODEL_PVC_SIZE},
-            {"model-dir": S3_PATH_10_MODEL},
             id="scalability-comparison",
         ),
     ],
@@ -248,21 +252,30 @@ class TestScalabilityComparison:
         single_model_fleet: list[InferenceService],
         multi_model_fleet: list[InferenceService],
     ) -> None:
-        """Record resource-efficiency ratio comparing 50 single-model ISVCs with 5 multi-model.
+        """Record the resource-efficiency ratio of capacity-sized single vs multi-model fleets.
 
-        Given: RHOAI installed with MLServer SR template, sufficient cluster
-            capacity for 50 ISVCs, same hardware profile across deployments.
-        When: 50 single-model ISVCs are deployed and their aggregate resource
-            consumption is recorded, then 5 multi-model ISVCs are deployed
-            and their aggregate consumption is recorded.
-        Then: CPU/memory totals for both fleets are captured, the efficiency
-            ratio is calculated, and the <=50% target is reported as evidence.
+        Given: RHOAI installed with MLServer SR template, cluster capacity for
+            at least the minimum fleet (AC-18 full scale is 50 single-model
+            vs 5 multi-model ISVCs; fleets are sized to measured free capacity
+            at the FLEET_RESOURCE_PROFILE profile — "production" uses the
+            suite-standard requests, "compact" uses measured-need sizing).
+        When: All single-model ISVCs are deployed as a batch and their
+            aggregate resource consumption is recorded, then all multi-model
+            ISVCs are deployed and their aggregate consumption is recorded.
+        Then: CPU/memory totals for both fleets are captured, the achieved
+            fleet sizes are recorded, and the efficiency ratio is reported
+            as evidence against the proposed <=50% target.
         """
-        assert len(single_model_fleet) == FLEET_SINGLE_COUNT, (
-            f"Expected {FLEET_SINGLE_COUNT} single-model ISVCs, got {len(single_model_fleet)}"
+        single_count = len(single_model_fleet)
+        multi_count = len(multi_model_fleet)
+        assert single_count >= FLEET_SINGLE_MIN, (
+            f"Expected at least {FLEET_SINGLE_MIN} single-model ISVCs, got {single_count}"
         )
-        assert len(multi_model_fleet) == FLEET_MULTI_COUNT, (
-            f"Expected {FLEET_MULTI_COUNT} multi-model ISVCs, got {len(multi_model_fleet)}"
+        assert multi_count >= 1, f"Expected at least 1 multi-model ISVC, got {multi_count}"
+        LOGGER.info(
+            "Fleet sizes achieved",
+            single_model_isvcs=single_count,
+            multi_model_isvcs=multi_count,
         )
 
         # Collect single-model fleet resources via ISVC label
@@ -280,11 +293,11 @@ class TestScalabilityComparison:
         )
         LOGGER.info("Multi-model fleet resources", **multi_resources)
 
-        assert single_resources["pod_count"] == FLEET_SINGLE_COUNT, (
-            f"Expected {FLEET_SINGLE_COUNT} single-model pods, got {single_resources['pod_count']}"
+        assert single_resources["pod_count"] == single_count, (
+            f"Expected {single_count} single-model pods, got {single_resources['pod_count']}"
         )
-        assert multi_resources["pod_count"] == FLEET_MULTI_COUNT, (
-            f"Expected {FLEET_MULTI_COUNT} multi-model pods, got {multi_resources['pod_count']}"
+        assert multi_resources["pod_count"] == multi_count, (
+            f"Expected {multi_count} multi-model pods, got {multi_resources['pod_count']}"
         )
 
         # Calculate efficiency ratio
@@ -301,8 +314,8 @@ class TestScalabilityComparison:
             cpu_ratio_percent=round(cpu_ratio, 2),
             memory_ratio_percent=round(mem_ratio, 2),
             target_percent=50,
-            single_fleet_count=FLEET_SINGLE_COUNT,
-            multi_fleet_count=FLEET_MULTI_COUNT,
+            single_fleet_count=single_count,
+            multi_fleet_count=multi_count,
         )
 
         assert single_cpu > 0, "Single-model fleet CPU must be > 0"
@@ -326,6 +339,8 @@ class TestScalabilityComparison:
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-model-isvc",
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                 "enable_external_route": True,
             },
@@ -345,30 +360,37 @@ class TestV2ManagementAPIBoundary:
         admin_client: DynamicClient,
         model_namespace: Namespace,
         mlserver_pvc_inference_service: InferenceService,
+        boundary_private_inference_service: InferenceService,
     ) -> None:
-        """Verify V2 Management API reachable internally but blocked externally.
+        """Verify V2 Management API reachable internally and characterize the external boundary.
 
-        Given: InferenceService deployed with 10-model repo, pod Ready
-            (TC-E2E-001), NetworkPolicy configured, access from internal
-            pod and external route.
-        When: V2 load and unload endpoints are called from within the cluster,
-            the NetworkPolicy is recorded, and the same endpoints are attempted
-            from an external route.
-        Then: Internal load/unload return an HTTP response (200, 400, or 404);
-            NetworkPolicy is recorded; external management API is blocked
-            (403 or connection refused) or, as shipped while the security
-            review RISK-001 disposition is pending, reachable through the
-            route and recorded as a warning; inference still returns HTTP 200.
+        Given: A private (no Route) multi-model ISVC — the odh-model-controller's
+            raw NetworkPolicy admits in-cluster traffic only without a Route —
+            and a routed multi-model ISVC for the external probe.
+        When: V2 load and unload endpoints are called from an in-cluster curl
+            pod against the private ISVC, the NetworkPolicy is recorded, and
+            the same endpoints are attempted through the routed ISVC's route.
+        Then: Internal load/unload return an HTTP response (200, 400, or 404) —
+            the STRAT's trusted-cluster-access boundary with no dedicated
+            management-API auth until GA; NetworkPolicy is recorded; the
+            external management API is blocked (403 or connection refused) or,
+            as shipped while the RISK-001 disposition is pending, reachable
+            through the route and recorded as a warning; inference still
+            returns HTTP 200.
         """
         namespace_name = model_namespace.name
         isvc_name = mlserver_pvc_inference_service.name
+        private_isvc_name = boundary_private_inference_service.name
         test_model = "sklearn-iris-1"
 
+        # Internal probes target the private ISVC: the controller's raw
+        # NetworkPolicy admits in-cluster traffic to the predictor only while
+        # the ISVC has no Route, so the routed ISVC cannot serve this probe.
         # In RawDeployment the predictor Service is <isvc>-predictor; the
         # InferenceService status address carries the exact in-cluster URL.
-        internal_svc = (mlserver_pvc_inference_service.instance.get("status", {}) or {}).get("address", {}).get(
+        internal_svc = (boundary_private_inference_service.instance.get("status", {}) or {}).get("address", {}).get(
             "url"
-        ) or f"http://{isvc_name}-predictor.{namespace_name}.svc.cluster.local:8080"
+        ) or f"http://{private_isvc_name}-predictor.{namespace_name}.svc.cluster.local:{Ports.REST_PORT}"
 
         # Internal: call V2 load/unload via context-managed curl pod
         load_path = V2_LOAD_PATH.format(model_name=test_model)
@@ -380,7 +402,7 @@ class TestV2ManagementAPIBoundary:
             pod_name="curl-boundary-test",
         ) as curl_pod:
             load_cmd = shlex.split(
-                f"curl -s -o /dev/null -w '%{{http_code}}' -X POST "
+                f"curl -s --max-time 30 -o /dev/null -w '%{{http_code}}' -X POST "
                 f"-H 'Content-Type: application/json' -d '{{}}' "
                 f"{internal_svc}{load_path}"
             )
@@ -394,7 +416,7 @@ class TestV2ManagementAPIBoundary:
             ), f"Internal V2 load returned unexpected {load_code}"
 
             unload_cmd = shlex.split(
-                f"curl -s -o /dev/null -w '%{{http_code}}' -X POST "
+                f"curl -s --max-time 30 -o /dev/null -w '%{{http_code}}' -X POST "
                 f"-H 'Content-Type: application/json' -d '{{}}' "
                 f"{internal_svc}{unload_path}"
             )
@@ -427,7 +449,7 @@ class TestV2ManagementAPIBoundary:
             LOGGER.info(
                 "NetworkPolicy",
                 name=netpol.name,
-                spec=netpol.instance.get("spec", {}),
+                spec=json_safe(netpol.instance.get("spec", {})),
             )
 
         # External: attempt management API via route
@@ -460,7 +482,7 @@ class TestV2ManagementAPIBoundary:
         external_infer = exec_curl_external(
             url=f"{external_base}{infer_path}",
             method="POST",
-            data=json.dumps(SKLEARN_IRIS_PAYLOAD),
+            data=json.dumps(SKLEARN_IRIS_REST_INPUT_QUERY),
         )
         assert external_infer["http_code"] == 200, (
             f"External inference returned HTTP {external_infer['http_code']}; "
@@ -527,6 +549,8 @@ class TestV2ManagementAPIBoundary:
             command=[
                 "curl",
                 "-s",
+                "--max-time",
+                "30",
                 "-o",
                 "/dev/null",
                 "-w",
@@ -537,12 +561,12 @@ class TestV2ManagementAPIBoundary:
                 "Content-Type: application/json",
                 "-d",
                 "{}",
-                f"http://localhost:8080{load_path}",
+                f"{LOCALHOST_URL}:{Ports.REST_PORT}{load_path}",
             ],
         )
         LOGGER.info("Post-boundary internal reload", http_code=reload_code.strip())
 
-        infer_result = v2_infer(pod=pod, model_name=test_model, payload=SKLEARN_IRIS_PAYLOAD)
+        infer_result = v2_infer(pod=pod, model_name=test_model, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
         assert infer_result["http_code"] == 200, (
             f"Post-management-API inference returned HTTP {infer_result['http_code']}"
         )
