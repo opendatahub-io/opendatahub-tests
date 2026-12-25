@@ -5,9 +5,9 @@ from ocp_resources.pod import Pod
 from tests.model_serving.model_runtime.mlserver.constant import BASE_RAW_DEPLOYMENT_CONFIG, MODEL_PATH_PREFIX
 from tests.model_serving.model_runtime.mlserver.probes.utils import (
     exec_mlserver_health_check,
-    get_probe,
     resolve_http_get,
 )
+from tests.model_serving.model_runtime.mlserver.utils import get_probe
 from tests.model_serving.model_runtime.utils import get_restart_counts, pod_is_ready
 from utilities.constants import KServeDeploymentType, ModelFormat
 

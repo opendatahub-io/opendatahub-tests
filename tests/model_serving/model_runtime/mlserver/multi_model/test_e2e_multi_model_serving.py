@@ -15,7 +15,6 @@ import time
 from typing import Any
 
 import pytest
-import requests
 import structlog
 from kubernetes.dynamic import DynamicClient
 from ocp_resources.inference_service import InferenceService
@@ -24,6 +23,11 @@ from ocp_resources.pod import ExecOnPodError, Pod
 from ocp_resources.serving_runtime import ServingRuntime
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
+from tests.model_serving.model_runtime.mlserver.constant import (
+    PREDICT_RESOURCES,
+    SKLEARN_IRIS_REST_INPUT_QUERY,
+    OutputType,
+)
 from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     CONCURRENT_MODELS,
     EXPECTED_MODEL_COUNT,
@@ -34,24 +38,25 @@ from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     POLL_INTERVAL_SEC,
     S3_PATH_10_MODEL,
     S3_PATH_MULTI_VERSION,
-    SKLEARN_IRIS_PAYLOAD,
     STARTUP_MEASUREMENT_TIMEOUT_SEC,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     KSERVE_CONTAINER,
     exec_in_pod,
     get_isvc_pod,
-    get_pod_env_var,
-    get_pod_probe,
+    json_safe,
     record_pod_image,
     record_static_profile_env,
     v2_health,
     v2_infer,
     v2_repository_index,
 )
-from utilities.certificates_utils import get_ca_bundle
-from utilities.constants import KServeDeploymentType
-from utilities.inference_utils import get_exposed_isvc_url
+from tests.model_serving.model_runtime.mlserver.utils import (
+    get_kserve_env_var,
+    get_optional_probe,
+    validate_inference_request,
+)
+from utilities.constants import KServeDeploymentType, Protocols
 from utilities.infra import get_pods_by_isvc_label
 
 LOGGER = structlog.get_logger(name=__name__)
@@ -80,6 +85,8 @@ pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_conf
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-model-isvc",
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                 "enable_external_route": True,
             },
@@ -127,7 +134,7 @@ class TestMultiModelDeployment:
 
         # Send V2 inference to each model
         for model_name in MODEL_NAMES:
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, (
                 f"Model {model_name} inference returned HTTP {result['http_code']}, expected 200"
             )
@@ -143,27 +150,20 @@ class TestMultiModelDeployment:
             if body.get("model_version") is not None:
                 assert body["model_version"], f"Response for {model_name} has empty model_version"
 
-        # Send V2 inference through the external route (supported client path)
-        isvc = mlserver_pvc_inference_service
-        external_url = get_exposed_isvc_url(isvc=isvc)
+        # Send V2 inference through the external route (supported client path),
+        # validated by the same flow the s3 suite uses for single-model ISVCs
         route_model = MODEL_NAMES[0]
-        infer_url = f"{external_url}/v2/models/{route_model}/infer"
-        ca_bundle = get_ca_bundle(client=admin_client)
-        assert ca_bundle, "CA bundle not available for external route TLS verification"
-        route_response = requests.post(
-            url=infer_url,
-            json=SKLEARN_IRIS_PAYLOAD,
-            verify=ca_bundle,
-            timeout=60,
+        route_response = validate_inference_request(
+            isvc=mlserver_pvc_inference_service,
+            input_query=SKLEARN_IRIS_REST_INPUT_QUERY,
+            model_version="",
+            model_output_type=OutputType.DETERMINISTIC,
+            protocol=Protocols.REST,
+            model_name=route_model,
         )
-        assert route_response.status_code == 200, (
-            f"External route inference returned HTTP {route_response.status_code}, expected 200"
+        assert route_response.get("model_name") == route_model, (
+            f"External route response model_name {route_response.get('model_name')} does not match {route_model}"
         )
-        route_body = route_response.json()
-        assert route_body.get("model_name") == route_model, (
-            f"External route response model_name {route_body.get('model_name')} does not match {route_model}"
-        )
-        assert len(route_body.get("outputs", [])) > 0, "External route response has empty outputs"
 
     @pytest.mark.dependency(name="TC-E2E-002")
     def test_tc_e2e_002(
@@ -212,7 +212,7 @@ class TestMultiModelDeployment:
         LOGGER.info("MLServer model discovery logs", lines=discovery_lines[:20])
 
         # Verify inference works through mount
-        result = v2_infer(pod=pod, model_name="sklearn-iris-1", payload=SKLEARN_IRIS_PAYLOAD)
+        result = v2_infer(pod=pod, model_name="sklearn-iris-1", payload=SKLEARN_IRIS_REST_INPUT_QUERY)
         assert result["http_code"] == 200, (
             f"Inference through mounted storage returned HTTP {result['http_code']}, expected 200"
         )
@@ -248,7 +248,7 @@ class TestMultiModelDeployment:
 
         # Infer all models
         for model_name in MODEL_NAMES:
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, f"Initial inference for {model_name} failed: HTTP {result['http_code']}"
 
         # Wait without performing catalog operations
@@ -266,7 +266,7 @@ class TestMultiModelDeployment:
 
         # Repeat inference
         for model_name in MODEL_NAMES:
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, (
                 f"Post-wait inference for {model_name} failed: HTTP {result['http_code']}"
             )
@@ -304,13 +304,13 @@ class TestMultiModelDeployment:
             "CHECK_REPOSITORY_POPULATED",
         ]
         for var_name in readiness_vars:
-            value = get_pod_env_var(pod=pod, var_name=var_name)
+            value = get_kserve_env_var(pod=pod, var_name=var_name)
             LOGGER.info("MLServer env var", name=var_name, value=value)
 
         # Record probe configuration
         for probe_type in ("livenessProbe", "readinessProbe", "startupProbe"):
-            probe = get_pod_probe(pod=pod, probe_type=probe_type)
-            LOGGER.info("Probe configuration", probe_type=probe_type, config=probe)
+            probe = get_optional_probe(pod=pod, probe_type=probe_type)
+            LOGGER.info("Probe configuration", probe_type=probe_type, config=json_safe(probe))
 
         # Pod readiness
         conditions = pod.instance.status.get("conditions", [])
@@ -336,6 +336,9 @@ class TestMultiModelDeployment:
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-version-isvc",
+                "enable_external_route": True,
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
             },
             {"pvc-size": MULTI_MODEL_PVC_SIZE},
@@ -384,7 +387,7 @@ class TestMultiModelVersioning:
         result_v1 = v2_infer(
             pod=pod,
             model_name="shared-model/versions/1.0",
-            payload=SKLEARN_IRIS_PAYLOAD,
+            payload=SKLEARN_IRIS_REST_INPUT_QUERY,
         )
         assert result_v1["http_code"] == 200, f"V1.0 inference returned HTTP {result_v1['http_code']}"
         assert result_v1["body"].get("model_version") == "1.0"
@@ -393,7 +396,7 @@ class TestMultiModelVersioning:
         result_v2 = v2_infer(
             pod=pod,
             model_name="shared-model/versions/2.0",
-            payload=SKLEARN_IRIS_PAYLOAD,
+            payload=SKLEARN_IRIS_REST_INPUT_QUERY,
         )
         assert result_v2["http_code"] == 200, f"V2.0 inference returned HTTP {result_v2['http_code']}"
         assert result_v2["body"].get("model_version") == "2.0"
@@ -414,6 +417,9 @@ class TestMultiModelVersioning:
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "multi-model-isvc",
+                "enable_external_route": True,
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
             },
             {"pvc-size": MULTI_MODEL_PVC_SIZE},
@@ -455,7 +461,7 @@ class TestMultiModelConcurrency:
             try:
                 worker_dyn = DynamicClient(client=worker_api)
                 worker_pod = Pod(client=worker_dyn, name=pod.name, namespace=pod.namespace)
-                return v2_infer(pod=worker_pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+                return v2_infer(pod=worker_pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             finally:
                 worker_api.close()
 
@@ -494,6 +500,9 @@ class TestMultiModelConcurrency:
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "startup-measure-isvc",
+                "enable_external_route": True,
+                "attach_model_service_account": True,
+                "resources": PREDICT_RESOURCES["resources"],
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
                 "wait": False,
                 "wait_for_predictor_pods": False,
@@ -546,8 +555,8 @@ class TestMultiModelStartup:
         assert pod is not None
 
         # Record startupProbe configuration
-        startup_probe = get_pod_probe(pod=pod, probe_type="startupProbe")
-        LOGGER.info("startupProbe configuration", config=startup_probe)
+        startup_probe = get_optional_probe(pod=pod, probe_type="startupProbe")
+        LOGGER.info("startupProbe configuration", config=json_safe(startup_probe))
 
         # Poll until all 10 models are loaded AND the server reports ready
         try:
@@ -585,8 +594,9 @@ class TestMultiModelStartup:
         )
 
 
-@pytest.mark.tier2
 @pytest.mark.gpu
+@pytest.mark.mlserver_nvidia_gpu
+@pytest.mark.usefixtures("skip_if_no_gpu_for_mlserver")
 @pytest.mark.parametrize(
     (
         "model_namespace",
@@ -597,10 +607,11 @@ class TestMultiModelStartup:
     [
         pytest.param(
             {"name": MULTI_MODEL_E2E_NS},
-            {"model-dir": "mlserver/model_repository/onnx-iris-1"},
+            {"model-dir": f"{S3_PATH_10_MODEL}/onnx-iris-1"},
             {"gpu": True, "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "cuda-multi-model-isvc",
+                "enable_external_route": True,
                 "model_format": "onnx",
                 "gpu_count": 1,
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
@@ -643,7 +654,7 @@ class TestMultiModelCUDA:
             # the value instead
             if limits.get("nvidia.com/gpu") is not None:
                 gpu_allocated = True
-                LOGGER.info("GPU allocation found", limits=limits)
+                LOGGER.info("GPU allocation found", limits=json_safe(limits))
                 break
         assert gpu_allocated, "Pod does not have nvidia.com/gpu in resource limits"
 
@@ -655,7 +666,7 @@ class TestMultiModelCUDA:
 
         # V2 inference
         onnx_model_name = model_names[0]
-        result = v2_infer(pod=pod, model_name=onnx_model_name, payload=SKLEARN_IRIS_PAYLOAD)
+        result = v2_infer(pod=pod, model_name=onnx_model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
         assert result["http_code"] == 200, f"CUDA inference returned HTTP {result['http_code']}, expected 200"
         assert result["body"].get("model_name") is not None
         assert len(result["body"].get("outputs", [])) > 0
@@ -695,12 +706,13 @@ class TestMultiModelCUDA:
     [
         pytest.param(
             {"name": MULTI_MODEL_E2E_NS},
-            {"model-dir": "mlserver/model_repository/sklearn-iris-1"},
+            {"model-dir": f"{S3_PATH_10_MODEL}/sklearn-iris-1"},
             {"deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT},
             {
                 "name": "single-model-isvc",
                 "model_format": "sklearn",
                 "deployment_mode": KServeDeploymentType.RAW_DEPLOYMENT,
+                "enable_external_route": True,
             },
             id="single-model-regression",
         ),
@@ -741,38 +753,36 @@ class TestSingleModelRegression:
             actual_model_name=actual_model_name,
         )
 
-        # Verify inference
-        result = v2_infer(
-            pod=pod,
+        # Verify inference through the standard client path (external route or
+        # port-forward), the same flow the s3 suite validates with
+        result = validate_inference_request(
+            isvc=mlserver_inference_service,
+            input_query=SKLEARN_IRIS_REST_INPUT_QUERY,
+            model_version="",
+            model_output_type=OutputType.DETERMINISTIC,
+            protocol=Protocols.REST,
             model_name=actual_model_name,
-            payload=SKLEARN_IRIS_PAYLOAD,
         )
-        assert result["http_code"] == 200, f"Single-model inference returned HTTP {result['http_code']}, expected 200"
-        assert len(result["body"].get("outputs", [])) > 0
 
-        # Baseline prediction check: deterministic iris input [5.1, 3.5, 1.4, 0.2]
-        # should predict class 0 (setosa)
-        outputs = result["body"].get("outputs", [])
-        assert outputs, "Single-model inference returned empty outputs"
-        assert "data" in outputs[0], "Single-model output missing 'data' field"
-        prediction = outputs[0]["data"]
+        # Deterministic iris input [5.1, 3.5, 1.4, 0.2] should predict class 0
+        # (setosa); the structural validation above guarantees a non-empty
+        # output payload, so only the expected class is asserted here.
+        prediction = result["outputs"][0]["data"]
         LOGGER.info("Single-model prediction", prediction=prediction)
-        assert prediction is not None and len(prediction) > 0, "Prediction data is empty"
-        # Deterministic iris input [5.1, 3.5, 1.4, 0.2] should predict class 0 (setosa)
         assert prediction[0] == 0, f"Expected class 0 prediction, got {prediction[0]}"
 
         # Record probe configuration
         for probe_type in ("livenessProbe", "readinessProbe", "startupProbe"):
-            probe = get_pod_probe(pod=pod, probe_type=probe_type)
+            probe = get_optional_probe(pod=pod, probe_type=probe_type)
             LOGGER.info(
                 "Single-model probe configuration",
                 probe_type=probe_type,
-                config=probe,
+                config=json_safe(probe),
             )
 
         # Record MLServer env vars relevant to single-model behavior
         for var_name in ("MLSERVER_EMPTY_REGISTRY_READINESS", "MLSERVER_MODEL_NAME"):
-            value = get_pod_env_var(pod=pod, var_name=var_name)
+            value = get_kserve_env_var(pod=pod, var_name=var_name)
             LOGGER.info("Single-model env var", name=var_name, value=value)
 
         # Verify pod Ready
