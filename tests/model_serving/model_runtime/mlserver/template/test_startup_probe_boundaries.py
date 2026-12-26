@@ -18,10 +18,7 @@ from pathlib import Path
 
 import pytest
 import requests
-import structlog
 import yaml
-
-LOGGER = structlog.get_logger(name=__name__)
 
 ODHMC_RAW_BASE = "https://raw.githubusercontent.com/opendatahub-io/odh-model-controller/incubating/config/runtimes"
 TEMPLATE_FILE = "mlserver-template.yaml"

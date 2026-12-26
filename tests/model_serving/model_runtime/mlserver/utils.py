@@ -8,6 +8,7 @@ This module provides functions for:
 - Generating test configuration dictionaries
 """
 
+import os
 import time
 from typing import Any
 
@@ -16,6 +17,7 @@ import requests
 import structlog
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.inference_service import InferenceService
+from ocp_resources.pod import Pod
 from timeout_sampler import retry
 
 from tests.model_serving.model_runtime.mlserver.constant import (
@@ -25,7 +27,7 @@ from tests.model_serving.model_runtime.mlserver.constant import (
     MODEL_PATH_PREFIX,
     OutputType,
 )
-from utilities.constants import KServeDeploymentType, Ports, Protocols, Timeout
+from utilities.constants import Containers, KServeDeploymentType, Ports, Protocols, Timeout
 from utilities.inference_utils import Inference, get_exposed_isvc_url
 from utilities.infra import get_pods_by_isvc_label
 
@@ -36,9 +38,16 @@ class TransientResponseError(Exception):
     """Raised when receiving a transient HTTP response code (e.g., 502, 503, 504)."""
 
 
+# ``@retry`` renders full function arguments into its waiting and success logs.
+# Payloads such as the ResNet-50 input carry ~150K floats, so the argument dump
+# is opt-in for debugging only. Set QE_VERBOSE_ARGS=1 to enable it.
+_VERBOSE_FUNC_ARGS: bool = os.environ.get("QE_VERBOSE_ARGS", "").lower() in ("1", "true", "yes")
+
+
 @retry(
     wait_timeout=Timeout.TIMEOUT_1MIN,
     sleep=3,
+    print_func_args=_VERBOSE_FUNC_ARGS,
     exceptions_dict={
         requests.exceptions.ConnectionError: [],
         requests.exceptions.Timeout: [],
@@ -67,11 +76,138 @@ def send_rest_request(url: str, input_data: dict[str, Any], verify: bool = False
     return response.json()
 
 
+def exec_curl_in_pod(
+    pod: Pod,
+    url: str,
+    *,
+    method: str = "GET",
+    data: str | None = None,
+    insecure: bool = False,
+    container: str = Containers.KSERVE_CONTAINER_NAME,
+    max_time_sec: int = 15,
+) -> tuple[int, str]:
+    """Execute curl inside a pod container and return the HTTP status and body.
+
+    The single hardened curl-in-pod helper for the MLServer suites: pins the
+    target container, bounds the request with ``--max-time``, and returns the
+    parsed status code together with the response body.
+
+    Args:
+        pod: Pod to execute in.
+        url: Target URL (callers typically use an in-pod localhost address).
+        method: HTTP method; ``GET`` omits ``-X`` so curl uses its default.
+        data: Optional request body sent with a JSON content type.
+        insecure: Pass ``-k`` (for HTTPS endpoints with self-signed certs).
+        container: Target container name.
+        max_time_sec: curl ``--max-time`` bound in seconds.
+
+    Returns:
+        Tuple of (http_code, body). The body is empty when the endpoint
+        returns no payload.
+
+    Raises:
+        RuntimeError: When the HTTP status cannot be parsed from the curl
+            output, so callers never confuse a transport failure with a
+            server response.
+    """
+    command: list[str] = ["curl", "-s", "-S", "--max-time", str(max_time_sec)]
+    if insecure:
+        command.append("-k")
+    if method != "GET":
+        command.extend(["-X", method])
+    if data is not None:
+        command.extend(["-H", "Content-Type: application/json", "-d", data])
+    command.extend(["-w", "\n%{http_code}", url])
+    result = pod.execute(command=command, container=container)
+    lines = result.strip().rsplit("\n", 1)
+    if not lines[-1].strip().isdigit():
+        raise RuntimeError(f"Unparseable HTTP status from curl: {result!r}")
+    body = lines[0] if len(lines) > 1 else ""
+    return int(lines[-1].strip()), body
+
+
+def get_kserve_container(pod: Pod) -> Any:
+    """Return the kserve-container spec from the pod.
+
+    Args:
+        pod: Predictor pod for the MLServer InferenceService.
+
+    Returns:
+        Container spec object for kserve-container.
+
+    Raises:
+        ValueError: If kserve-container is not found in the pod spec.
+    """
+    for container in pod.instance.spec.containers:
+        if container.name == Containers.KSERVE_CONTAINER_NAME:
+            return container
+    raise ValueError(f"{Containers.KSERVE_CONTAINER_NAME} not found in pod {pod.name}")
+
+
+def get_optional_probe(pod: Pod, probe_type: str) -> dict[str, Any] | None:
+    """Return a probe configuration from kserve-container when present.
+
+    Args:
+        pod: Predictor pod for the MLServer InferenceService.
+        probe_type: Probe field name (e.g. readinessProbe, livenessProbe,
+            startupProbe).
+
+    Returns:
+        Probe configuration dict, or None when the probe is not configured.
+    """
+    container = get_kserve_container(pod=pod)
+    probe = getattr(container, probe_type, None)
+    if not probe:
+        return None
+    return dict(probe)
+
+
+def get_probe(pod: Pod, probe_type: str) -> dict[str, Any]:
+    """Return the requested probe configuration from kserve-container.
+
+    Args:
+        pod: Predictor pod for the MLServer InferenceService.
+        probe_type: Probe field name (e.g. readinessProbe, livenessProbe).
+
+    Returns:
+        Probe configuration dictionary.
+
+    Raises:
+        ValueError: If the requested probe is not configured on the container.
+    """
+    probe = get_optional_probe(pod=pod, probe_type=probe_type)
+    if not probe:
+        raise ValueError(f"{probe_type} not configured on {Containers.KSERVE_CONTAINER_NAME} in pod {pod.name}")
+    return probe
+
+
+def get_kserve_env_var(pod: Pod, var_name: str) -> str | None:
+    """Return an environment variable value from the kserve-container spec.
+
+    Args:
+        pod: Predictor pod for the MLServer InferenceService.
+        var_name: Environment variable name.
+
+    Returns:
+        Variable value, or None when the variable is not configured.
+
+    Raises:
+        ValueError: If kserve-container is not found in the pod spec, so
+            callers never confuse an unreadable spec with an unset variable.
+    """
+    container = get_kserve_container(pod=pod)
+    for env in container.get("env") or []:
+        if env.get("name") == var_name:
+            return env.get("value")
+    return None
+
+
 def run_mlserver_inference(
     isvc: InferenceService,
     input_data: dict[str, Any],
     model_version: str,
     protocol: str,
+    model_name: str | None = None,
 ) -> Any:
     """Run inference against an MLServer-hosted model using REST protocol.
 
@@ -84,6 +220,9 @@ def run_mlserver_inference(
         input_data: The input data payload for inference.
         model_version: The version of the model to target, if applicable.
         protocol: Protocol to use for inference ('REST').
+        model_name: Name of the model to target inside the ISVC. Defaults to
+            the ISVC name, which addresses single-model deployments; multi-model
+            deployments pass the name of a specific resident model.
 
     Returns:
         The inference result from the model.
@@ -95,9 +234,9 @@ def run_mlserver_inference(
     if protocol != Protocols.REST:
         raise ValueError(f"Unsupported protocol: {protocol}. Only REST is supported.")
 
-    model_name = isvc.instance.metadata.name
+    resolved_model_name = model_name if model_name is not None else isvc.instance.metadata.name
     version_suffix = f"/versions/{model_version}" if model_version else ""
-    rest_endpoint = f"/v2/models/{model_name}{version_suffix}/infer"
+    rest_endpoint = f"/v2/models/{resolved_model_name}{version_suffix}/infer"
 
     if Inference(inference_service=isvc).visibility_exposed:
         base_url = get_exposed_isvc_url(isvc=isvc)
@@ -127,7 +266,8 @@ def validate_inference_request(
     model_output_type: str,
     protocol: str,
     response_snapshot: Any = None,
-) -> None:
+    model_name: str | None = None,
+) -> Any:
     """Runs an inference request against an MLServer model and validates the response.
 
     Automatically uses external route if available, port-forward otherwise.
@@ -139,6 +279,12 @@ def validate_inference_request(
         model_output_type: The type of output (deterministic or non_deterministic).
         protocol: The protocol to use for inference ('REST').
         response_snapshot: Optional snapshot for comparison (unused in fuzzy validation).
+        model_name: Name of the model to target inside the ISVC. Defaults to
+            the ISVC name; multi-model deployments pass a resident model name.
+
+    Returns:
+        The validated inference response, so callers can apply additional
+        scenario-specific assertions on top of the structural validation.
 
     Raises:
         AssertionError: If the actual response does not match the snapshot.
@@ -148,12 +294,14 @@ def validate_inference_request(
         input_data=input_query,
         model_version=model_version,
         protocol=protocol,
+        model_name=model_name,
     )
 
     if model_output_type == OutputType.DETERMINISTIC:
         validate_deterministic_snapshot(response=response, response_snapshot=response_snapshot)
     elif model_output_type == OutputType.NON_DETERMINISTIC:
         validate_nondeterministic_snapshot(response=response, protocol=protocol)
+    return response
 
 
 def validate_deterministic_snapshot(response: Any, response_snapshot: Any = None) -> None:

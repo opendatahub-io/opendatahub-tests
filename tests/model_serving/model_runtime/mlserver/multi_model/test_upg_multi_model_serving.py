@@ -19,16 +19,19 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.serving_runtime import ServingRuntime
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
+from tests.model_serving.model_runtime.mlserver.constant import (
+    SKLEARN_IRIS_REST_INPUT_QUERY,
+)
 from tests.model_serving.model_runtime.mlserver.multi_model.constant import (
     EXPECTED_MODEL_COUNT,
     ISVC_READY_TIMEOUT_SEC,
     MODEL_NAMES,
     MULTI_MODEL_UPG_NS,
     POLL_INTERVAL_SEC,
-    SKLEARN_IRIS_PAYLOAD,
 )
 from tests.model_serving.model_runtime.mlserver.multi_model.utils import (
     get_isvc_pod,
+    json_safe,
     v2_health,
     v2_infer,
     v2_repository_index,
@@ -44,38 +47,43 @@ LOGGER = structlog.get_logger(name=__name__)
 
 pytestmark = [pytest.mark.rawdeployment, pytest.mark.usefixtures("valid_aws_config")]
 
+_NS_PARAM = pytest.mark.parametrize(
+    argnames="model_namespace",
+    argvalues=[pytest.param({"name": MULTI_MODEL_UPG_NS})],
+    indirect=True,
+)
+
 
 @pytest.mark.tier3
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "model_namespace",
-    [pytest.param({"name": MULTI_MODEL_UPG_NS})],
-    indirect=True,
-)
+@_NS_PARAM
 class TestServingRuntimeUpgrade:
     """Upgrade tests for MLServer ServingRuntime template persistence."""
 
     @pytest.mark.pre_upgrade
-    @pytest.mark.order(1)
     @pytest.mark.dependency(name="TC-UPG-001-pre")
     def test_tc_upg_001_pre(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
-        multi_model_inference_service: InferenceService,
+        multi_model_upgrade_serving_runtime: ServingRuntime,
+        multi_model_upgrade_inference_service: InferenceService,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
-        """Create resources and capture ServingRuntime baseline before upgrade.
+        """Create resources, prove serving, and capture the baseline before upgrade.
 
         Given: RHOAI (source version) installed, mlserver-runtime ServingRuntime
             template applied, InferenceService deployed and serving.
         When: The pre-upgrade snapshot fixture captures the ServingRuntime
-            spec and persists it to a ConfigMap.
+            spec and persists it to a ConfigMap, and V2 inference is sent
+            to all 10 models.
         Then: The ServingRuntime exists and the snapshot is saved for
-            post-upgrade comparison.
+            post-upgrade comparison; /v2/health/ready returns HTTP 200, the
+            repository index holds all 10 models, and every inference request
+            returns HTTP 200 — the serving baseline TC-UPG-002 re-verifies
+            after the upgrade.
         """
-        runtime = multi_model_serving_runtime
+        runtime = multi_model_upgrade_serving_runtime
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist"
         LOGGER.info(
             "Pre-upgrade ServingRuntime snapshot captured",
@@ -83,14 +91,30 @@ class TestServingRuntimeUpgrade:
             namespace=pre_upgrade_serving_runtime_snapshot["namespace"],
         )
 
+        # Prove all 10 models serve before the upgrade — the same sweep
+        # TC-UPG-002 runs post-upgrade, so the comparison is apples-to-apples.
+        pod = get_isvc_pod(admin_client=admin_client, isvc=multi_model_upgrade_inference_service)
+        ready_code = v2_health(pod=pod, endpoint="/v2/health/ready")
+        assert ready_code == 200, f"/v2/health/ready returned HTTP {ready_code} pre-upgrade"
+
+        repo_index = v2_repository_index(pod=pod)
+        assert len(repo_index) == EXPECTED_MODEL_COUNT, (
+            f"Pre-upgrade repository index has {len(repo_index)} models, expected {EXPECTED_MODEL_COUNT}"
+        )
+
+        for model_name in MODEL_NAMES:
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
+            assert result["http_code"] == 200, (
+                f"Pre-upgrade inference for {model_name} returned HTTP {result['http_code']}"
+            )
+
     @pytest.mark.post_upgrade
-    @pytest.mark.order(2)
     @pytest.mark.dependency(name="TC-UPG-001")
     def test_tc_upg_001(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_serving_runtime: ServingRuntime,
+        multi_model_upgrade_serving_runtime: ServingRuntime,
         pre_upgrade_serving_runtime_snapshot: dict[str, Any],
     ) -> None:
         """Verify ServingRuntime template persists through RHOAI platform upgrade.
@@ -105,7 +129,7 @@ class TestServingRuntimeUpgrade:
             (excluding resourceVersion), the opendatahub.io/support-status
             annotation is preserved, and the ServingRuntime shows a usable status.
         """
-        runtime = multi_model_serving_runtime
+        runtime = multi_model_upgrade_serving_runtime
 
         assert runtime.exists, f"ServingRuntime {runtime.name} does not exist after upgrade"
 
@@ -165,16 +189,16 @@ class TestServingRuntimeUpgrade:
 
         # Verify ServingRuntime status is usable
         runtime_status = runtime.instance.get("status", {})
-        LOGGER.info("Post-upgrade ServingRuntime status", status=runtime_status)
+        LOGGER.info("Post-upgrade ServingRuntime status", status=json_safe(runtime_status))
 
     @pytest.mark.post_upgrade
-    @pytest.mark.order(3)
     @pytest.mark.dependency(name="TC-UPG-002", depends=["TC-UPG-001"])
     def test_tc_upg_002(
         self,
         admin_client: DynamicClient,
         model_namespace: Namespace,
-        multi_model_inference_service: InferenceService,
+        multi_model_upgrade_inference_service: InferenceService,
+        upgrade_deployment_snapshot: dict[str, Any] | None,
     ) -> None:
         """Verify InferenceService readiness and model inference post-upgrade.
 
@@ -188,7 +212,16 @@ class TestServingRuntimeUpgrade:
             comparison but not asserted — the expected target image version
             is environment-specific and not available to the test framework.
         """
-        isvc = multi_model_inference_service
+        isvc = multi_model_upgrade_inference_service
+        # The pre-upgrade deployment snapshot is recorded (not asserted):
+        # the expected target image is environment-specific. Logging it
+        # here makes the fixture a named contract for future assertions.
+        if upgrade_deployment_snapshot is not None:
+            LOGGER.info(
+                "Pre-upgrade deployment snapshot",
+                image=upgrade_deployment_snapshot.get("image_info", {}).get("image", ""),
+                pod=upgrade_deployment_snapshot.get("pod_name", ""),
+            )
 
         # Check ISVC Ready condition
         isvc_conditions = isvc.instance.get("status", {}).get("conditions", [])
@@ -240,7 +273,7 @@ class TestServingRuntimeUpgrade:
 
         # Send V2 inference to all 10 models
         for model_name in MODEL_NAMES:
-            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_PAYLOAD)
+            result = v2_infer(pod=pod, model_name=model_name, payload=SKLEARN_IRIS_REST_INPUT_QUERY)
             assert result["http_code"] == 200, (
                 f"Post-upgrade inference for {model_name} returned HTTP {result['http_code']}"
             )
