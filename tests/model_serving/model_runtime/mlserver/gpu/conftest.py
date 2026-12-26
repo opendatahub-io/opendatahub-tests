@@ -39,7 +39,10 @@ from utilities.infra import (
     get_pods_by_isvc_label,
     s3_endpoint_secret,
 )
-from utilities.serving_runtime import ServingRuntimeFromTemplate
+from utilities.serving_runtime import (
+    ServingRuntimeFromTemplate,
+    match_runtime_image_override,
+)
 
 
 @pytest.fixture(scope="session")
@@ -156,7 +159,7 @@ def mlserver_cpu_perf_isvc(
             namespace=mlserver_cpu_perf_namespace.name,
             template_name=RuntimeTemplates.MLSERVER,
             deployment_type=KServeDeploymentType.STANDARD,
-            runtime_image=mlserver_runtime_image,
+            runtime_image=match_runtime_image_override(mlserver_runtime_image, cuda_template=False),
         ) as cpu_runtime,
         create_isvc(
             client=admin_client,
