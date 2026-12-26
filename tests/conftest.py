@@ -118,6 +118,22 @@ def teardown_resources(pytestconfig: pytest.Config) -> bool:
     return delete_resources
 
 
+@pytest.fixture(scope="session")
+def csv_related_images(admin_client: DynamicClient, request: FixtureRequest) -> list[dict[str, str]]:
+    """Read CSV image entries, optionally selecting a CSV by prefix and namespace."""
+    if csv_selector := getattr(request, "param", None):
+        return get_cluster_service_version(
+            client=admin_client, prefix=csv_selector["prefix"], namespace=csv_selector["namespace"]
+        ).instance.spec.relatedImages
+    return get_csv_related_images(admin_client=admin_client)
+
+
+@pytest.fixture(scope="session")
+def csv_images_by_name(csv_related_images: list[dict[str, str]]) -> dict[str, str]:
+    """Return image references keyed by their names in the selected CSV."""
+    return {entry["name"]: entry["image"] for entry in csv_related_images}
+
+
 @pytest.fixture(scope="class")
 def model_namespace(
     request: FixtureRequest,

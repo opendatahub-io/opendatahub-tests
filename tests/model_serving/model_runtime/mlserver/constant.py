@@ -7,6 +7,8 @@ and input queries used across MLServer runtime tests for different frameworks.
 
 from typing import Any
 
+from semver import Version
+
 from utilities.constants import (
     AcceleratorType,
     KServeDeploymentType,
@@ -15,6 +17,8 @@ from utilities.constants import (
     ModelInferenceRuntime,
     RuntimeTemplates,
 )
+
+MLSERVER_MODELCAR_MIN_OCP_VERSION: Version = Version.parse("4.20.0")
 
 
 class OutputType:
@@ -106,6 +110,21 @@ ONNX_RESNET50_REST_INPUT_QUERY: dict[str, Any] = {
             "shape": [1, 3, 224, 224],
             "datatype": "FP32",
             "data": [0.5] * _RESNET50_INPUT_SIZE,
+        }
+    ],
+}
+
+
+# Single-row iris query for multi-model resident sets: each model in the
+# shared bucket's mlserver/model_repository variants answers this input, so
+# one payload exercises every resident model (see multi_model suite).
+SKLEARN_IRIS_REST_INPUT_QUERY: dict[str, Any] = {
+    "inputs": [
+        {
+            "name": "predict",
+            "shape": [1, 4],
+            "datatype": "FP32",
+            "data": [[5.1, 3.5, 1.4, 0.2]],
         }
     ],
 }
