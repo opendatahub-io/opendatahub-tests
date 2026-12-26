@@ -15,7 +15,10 @@ from tests.model_serving.model_runtime.mlserver.probes.utils import MLSERVER_LIV
 from utilities.constants import Containers, KServeDeploymentType, RuntimeTemplates, Timeout
 from utilities.inference_utils import create_isvc
 from utilities.infra import get_pods_by_isvc_label
-from utilities.serving_runtime import ServingRuntimeFromTemplate
+from utilities.serving_runtime import (
+    ServingRuntimeFromTemplate,
+    match_runtime_image_override,
+)
 
 
 @pytest.fixture(scope="class")
@@ -32,7 +35,7 @@ def mlserver_probes_serving_runtime(
         namespace=model_namespace.name,
         template_name=RuntimeTemplates.MLSERVER,
         deployment_type=request.param["deployment_type"],
-        runtime_image=mlserver_runtime_image,
+        runtime_image=match_runtime_image_override(mlserver_runtime_image, cuda_template=False),
         containers={
             Containers.KSERVE_CONTAINER_NAME: {
                 "readinessProbe": MLSERVER_READINESS_PROBE,
