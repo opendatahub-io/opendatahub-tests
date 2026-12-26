@@ -46,7 +46,10 @@ from utilities.constants import (
 from utilities.general import download_model_data
 from utilities.inference_utils import create_isvc
 from utilities.infra import get_pods_by_isvc_label
-from utilities.serving_runtime import ServingRuntimeFromTemplate
+from utilities.serving_runtime import (
+    ServingRuntimeFromTemplate,
+    match_runtime_image_override,
+)
 
 LOGGER = structlog.get_logger(name=__name__)
 
@@ -130,7 +133,7 @@ def mlserver_serving_runtime(
         namespace=model_namespace.name,
         template_name=template_name,
         deployment_type=request.param["deployment_mode"],
-        runtime_image=mlserver_runtime_image,
+        runtime_image=match_runtime_image_override(mlserver_runtime_image, cuda_template=use_gpu),
     ) as model_runtime:
         yield model_runtime
 
