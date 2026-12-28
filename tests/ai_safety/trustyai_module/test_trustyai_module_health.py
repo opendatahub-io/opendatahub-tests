@@ -20,6 +20,7 @@ from utilities.resources.trustyai_module import TrustyAI
 @pytest.mark.ai_safety
 @pytest.mark.component_health
 @pytest.mark.usefixtures("modular_trustyai_architecture")
+@pytest.mark.promotion_gate
 class TestTrustyAIModuleHealth:
     """Tier 1 health checks for the TrustyAI modular operator stack."""
 
