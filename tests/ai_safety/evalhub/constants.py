@@ -89,6 +89,27 @@ GARAK_QUICK_BENCHMARK_ID: str = "quick"
 GARAK_JOB_TIMEOUT: int = 1800  # 30 minutes
 GARAK_JOB_POLL_INTERVAL: int = 30  # seconds
 
+# promptfoo provider (eval-hub-contrib #313 / eval-hub #1281 / operator #1191)
+PROMPTFOO_PROVIDER_ID: str = "promptfoo"
+PROMPTFOO_EVAL_BENCHMARK_ID: str = "promptfoo-eval"
+PROMPTFOO_RAG_QUALITY_BENCHMARK_ID: str = "promptfoo-rag-quality"
+PROMPTFOO_REDTEAM_QUICK_BENCHMARK_ID: str = "promptfoo-redteam-quick"
+PROMPTFOO_REDTEAM_OWASP_BENCHMARK_ID: str = "promptfoo-redteam-owasp"
+PROMPTFOO_REDTEAM_RAG_BENCHMARK_ID: str = "promptfoo-redteam-rag"
+PROMPTFOO_REDTEAM_BENCHMARK_ID: str = "promptfoo-redteam"
+PROMPTFOO_BENCHMARK_IDS: tuple[str, ...] = (
+    PROMPTFOO_EVAL_BENCHMARK_ID,
+    PROMPTFOO_RAG_QUALITY_BENCHMARK_ID,
+    PROMPTFOO_REDTEAM_QUICK_BENCHMARK_ID,
+    PROMPTFOO_REDTEAM_OWASP_BENCHMARK_ID,
+    PROMPTFOO_REDTEAM_RAG_BENCHMARK_ID,
+    PROMPTFOO_REDTEAM_BENCHMARK_ID,
+)
+PROMPTFOO_JOB_TIMEOUT: int = 900  # 15 minutes
+PROMPTFOO_JOB_POLL_INTERVAL: int = 30  # seconds
+PROMPTFOO_MODEL_AUTH_SECRET_NAME: str = "promptfoo-model-auth"
+PROMPTFOO_API_KEY_SENTINEL: str = "not-required"
+
 # Job service account naming
 EVALHUB_JOB_SA_PREFIX: str = "evalhub-"
 EVALHUB_JOB_SA_SUFFIX: str = "-job"

@@ -253,3 +253,15 @@ def patched_dsc_garak_kfp(admin_client: DynamicClient) -> Generator[DataScienceC
             "mlflowoperator": {"managementState": "Managed"},
         },
     )
+
+
+@pytest.fixture(scope="class")
+def patched_dsc_promptfoo(admin_client: DynamicClient) -> Generator[DataScienceCluster]:
+    """Configure DSC for promptfoo: KServe Headed + MLflow (same surface as garak simple)."""
+    yield from _patched_dsc_garak(
+        admin_client=admin_client,
+        components={
+            "kserve": {"rawDeploymentServiceConfig": "Headed"},
+            "mlflowoperator": {"managementState": "Managed"},
+        },
+    )
