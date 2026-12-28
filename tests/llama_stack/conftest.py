@@ -15,6 +15,7 @@ from simple_logger.logger import get_logger
 from utilities.general import generate_random_name
 from tests.llama_stack.utils import (
     create_llama_stack_distribution,
+    resolve_embedding_dimension,
     wait_for_llama_stack_client_ready,
 )
 from utilities.constants import DscComponents, Timeout
@@ -78,6 +79,8 @@ def llama_stack_server_config(
         - VLLM_EMBEDDING_API_TOKEN: API token for VLLM embedding service
         - VLLM_EMBEDDING_MAX_TOKENS: Maximum tokens for VLLM embeddings
         - VLLM_EMBEDDING_TLS_VERIFY: TLS verification for embeddings (defaults to "false")
+        - EMBEDDING_DIMENSION: Real dimension of the embedding model, forwarded only when
+          configured via LLS_CORE_EMBEDDING_DIMENSION (the distribution template defaults to 768)
         - FMS_ORCHESTRATOR_URL: FMS orchestrator service URL
         - Vector I/O provider specific variables (deployed via factory):
           * For "milvus": MILVUS_DB_PATH
@@ -97,6 +100,7 @@ def llama_stack_server_config(
         - vllm_embedding_api_token: Override for VLLM_EMBEDDING_API_TOKEN environment variable
         - vllm_embedding_max_tokens: Override for VLLM_EMBEDDING_MAX_TOKENS environment variable
         - vllm_embedding_tls_verify: Override for VLLM_EMBEDDING_TLS_VERIFY environment variable
+        - embedding_dimension: Override for EMBEDDING_DIMENSION environment variable
         - fms_orchestrator_url_fixture: Fixture name to get FMS orchestrator URL from
         - vector_io_provider: Vector I/O provider type ("milvus" or "milvus-remote")
         - llama_stack_storage_size: Storage size for the deployment
@@ -191,6 +195,17 @@ def llama_stack_server_config(
     else:
         vllm_embedding_tls_verify = os.getenv("LLS_CORE_VLLM_EMBEDDING_TLS_VERIFY", "false")
     env_vars.append({"name": "VLLM_EMBEDDING_TLS_VERIFY", "value": vllm_embedding_tls_verify})
+
+    # EMBEDDING_DIMENSION (optional)
+    # The distribution template defaults EMBEDDING_DIMENSION to 768 (nomic-embed); forward the
+    # provider's real dimension when configured so the server registers the embedding model
+    # with correct metadata (e.g. 1536 for text-embedding-3-small).
+    if params.get("embedding_dimension"):
+        embedding_dimension = str(params.get("embedding_dimension"))
+    else:
+        embedding_dimension = os.getenv("LLS_CORE_EMBEDDING_DIMENSION", "")
+    if embedding_dimension:
+        env_vars.append({"name": "EMBEDDING_DIMENSION", "value": embedding_dimension})
 
     # FMS_ORCHESTRATOR_URL
     if params.get("fms_orchestrator_url_fixture"):
@@ -420,7 +435,9 @@ def llama_stack_models(unprivileged_llama_stack_client: LlamaStackClient) -> Mod
     Provides:
         - model_id: The identifier of the LLM model
         - embedding_model: The embedding model object
-        - embedding_dimension: The dimension of the embedding model
+        - embedding_dimension: The dimension of the embedding model as registered in
+          the server's model metadata (no live probe here; the ``vector_store``
+          fixture resolves the actual dimension before creating a vector store)
 
     Args:
         unprivileged_llama_stack_client: The configured LlamaStackClient
@@ -460,10 +477,16 @@ def vector_store(
     params = getattr(request, "param", {"vector_io_provider": "milvus"})
     vector_io_provider = str(params.get("vector_io_provider"))
 
+    # The registered embedding_dimension can be stale (e.g. the distribution default
+    # 768 for a model that returns 1536); probe the actual embedding output so the
+    # created index matches the vectors the server will embed.
+    model_info = resolve_embedding_dimension(
+        llama_stack_client=unprivileged_llama_stack_client, model_info=llama_stack_models
+    )
     vector_store = unprivileged_llama_stack_client.vector_stores.create(
         name="test_vector_store",
-        embedding_model=llama_stack_models.embedding_model.identifier,
-        embedding_dimension=llama_stack_models.embedding_dimension,
+        embedding_model=model_info.embedding_model.identifier,
+        embedding_dimension=model_info.embedding_dimension,
         provider_id=vector_io_provider,
     )
     LOGGER.info(f"vector_store successfully created (provider_id={vector_io_provider}, id={vector_store.id})")

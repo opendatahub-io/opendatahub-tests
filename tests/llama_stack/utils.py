@@ -403,3 +403,37 @@ def vector_store_create_file_from_url(url: str, llama_stack_client: LlamaStackCl
     except (requests.exceptions.RequestException, Exception) as e:
         LOGGER.warning(f"Failed to download and upload file {url}: {e}")
         raise
+
+
+def resolve_embedding_dimension(llama_stack_client: LlamaStackClient, model_info: ModelInfo) -> ModelInfo:
+    """Verify the embedding dimension against the server's actual embedding output.
+
+    The server registers embedding models with an ``embedding_dimension`` in their
+    metadata, but that value can disagree with what the provider actually returns
+    (e.g. the ``vllm-embedding`` provider reports the distribution default 768 while
+    the remote OpenAI-compatible model ``text-embedding-3-small`` returns 1536). A
+    vector store created with the stale metadata dimension then fails search and
+    file-search requests with HTTP 500 because the embedded vectors do not match the
+    index dimension.
+
+    Args:
+        llama_stack_client: The configured LlamaStackClient.
+        model_info: Model info returned by the ``llama_stack_models`` fixture.
+
+    Returns:
+        ModelInfo whose ``embedding_dimension`` matches the server's embedding output.
+    """
+    embeddings_response = llama_stack_client.inference.embeddings(
+        model_id=model_info.embedding_model.identifier,
+        contents=["embedding dimension probe"],
+    )
+    actual_dimension = len(embeddings_response.embeddings[0])
+    if actual_dimension != model_info.embedding_dimension:
+        LOGGER.warning(
+            f"Server-reported embedding_dimension {model_info.embedding_dimension} of "
+            f"{model_info.embedding_model.identifier} does not match the actual embedding "
+            f"length {actual_dimension}; using {actual_dimension} for vector store creation"
+        )
+        return model_info._replace(embedding_dimension=actual_dimension)
+    LOGGER.info(f"Verified embedding_dimension: {model_info.embedding_dimension}")
+    return model_info
