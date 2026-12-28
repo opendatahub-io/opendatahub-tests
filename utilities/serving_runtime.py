@@ -1,6 +1,7 @@
 import copy
 from typing import Any
 
+import structlog
 from kubernetes.dynamic import DynamicClient
 from kubernetes.dynamic.exceptions import ResourceNotFoundError
 from ocp_resources.serving_runtime import ServingRuntime
@@ -8,6 +9,35 @@ from ocp_resources.template import Template
 from pytest_testconfig import config as py_config
 
 from utilities.constants import ApiGroups, PortNames, Protocols, vLLM_CONFIG
+
+LOGGER = structlog.get_logger()
+
+
+def match_runtime_image_override(runtime_image: str | None, *, cuda_template: bool) -> str | None:
+    """Return the runtime image override only when its kind matches the template.
+
+    A CPU image override must not replace a CUDA runtime's image and a CUDA
+    image override must not replace a CPU runtime's image; a mismatched
+    override is dropped so the template's stock image is used instead.
+
+    Args:
+        runtime_image: Image reference from --mlserver-runtime-image, or None.
+        cuda_template: Whether the target ServingRuntime template is CUDA-based.
+
+    Returns:
+        The override image when its kind matches the template, else None.
+    """
+    if not runtime_image:
+        return None
+    image_is_cuda = "cuda" in runtime_image.lower()
+    if image_is_cuda != cuda_template:
+        LOGGER.warning(
+            "Runtime image override does not match the template kind; using the template stock image",
+            runtime_image=runtime_image,
+            cuda_template=cuda_template,
+        )
+        return None
+    return runtime_image
 
 
 def get_runtime_image_from_template(
