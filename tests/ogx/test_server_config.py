@@ -37,6 +37,7 @@ def test_build_ogx_server_config_custom_network() -> None:
 
 
 @pytest.mark.ogx
+@pytest.mark.tier1
 def test_build_ogx_server_config_forwards_embedding_dimension(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that the configured embedding dimension is forwarded to the OGX server workload."""
     monkeypatch.setattr("tests.ogx.server_config.OGX_CORE_EMBEDDING_DIMENSION", "1536")
@@ -53,6 +54,7 @@ def test_build_ogx_server_config_forwards_embedding_dimension(monkeypatch: pytes
 
 
 @pytest.mark.ogx
+@pytest.mark.tier1
 def test_build_ogx_server_config_omits_embedding_dimension_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that EMBEDDING_DIMENSION is not set when no embedding dimension is configured."""
     monkeypatch.setattr("tests.ogx.server_config.OGX_CORE_EMBEDDING_DIMENSION", "")

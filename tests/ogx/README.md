@@ -69,7 +69,7 @@ OGX_CORE_VLLM_TLS_VERIFY=true                    # Optional
 # Core Embedding Configuration
 OGX_CORE_EMBEDDING_MODEL=nomic-embed-text-v1-5    # Optional
 OGX_CORE_EMBEDDING_PROVIDER_MODEL_ID=nomic-embed-text-v1-5  # Optional
-OGX_CORE_EMBEDDING_DIMENSION=1536                 # Optional (real dimension of OGX_CORE_EMBEDDING_MODEL)
+# OGX_CORE_EMBEDDING_DIMENSION=1536  # Optional — set to the real dimension of OGX_CORE_EMBEDDING_MODEL (e.g. 1536 for text-embedding-3-small) when the server default (768) is stale
 OGX_CORE_VLLM_EMBEDDING_URL=<EMBEDDING-ENDPOINT>/v1  # Optional
 OGX_CORE_VLLM_EMBEDDING_API_TOKEN=<EMBEDDING-TOKEN>  # Optional
 OGX_CORE_VLLM_EMBEDDING_MAX_TOKENS=8192          # Optional
