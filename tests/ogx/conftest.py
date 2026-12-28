@@ -377,9 +377,9 @@ def ogx_models(ogx_client: OgxClient) -> ModelInfo:
     Provides:
         - model_id: The identifier of the LLM model
         - embedding_model: The embedding model object from the selected provider
-        - embedding_dimension: The dimension of the embedding model, verified against
-          the server's actual embedding output (the registered metadata can be stale,
-          e.g. the distribution default 768 for a model that returns 1536)
+        - embedding_dimension: The dimension of the embedding model as registered in
+          the server's model metadata (no live probe here; the ``vector_store``
+          fixture resolves the actual dimension before creating a vector store)
 
     Args:
         ogx_client: The configured OgxClient
@@ -393,13 +393,10 @@ def ogx_models(ogx_client: OgxClient) -> ModelInfo:
     """
     models = ogx_client.models.list()
     providers = ogx_client.providers.list()
-    return resolve_embedding_dimension(
-        ogx_client=ogx_client,
-        model_info=select_ogx_model(
-            models=models.data,
-            providers=providers,
-            configured_model=OGX_CORE_INFERENCE_MODEL,
-        ),
+    return select_ogx_model(
+        models=models.data,
+        providers=providers,
+        configured_model=OGX_CORE_INFERENCE_MODEL,
     )
 
 
@@ -525,11 +522,15 @@ def vector_store(
             raise ValueError("Expected vector store 'test_vector_store' to exist in post-upgrade run")
         LOGGER.info(f"Reusing existing vector_store in post-upgrade run (id={vector_store.id})")
     else:
+        # The registered embedding_dimension can be stale (e.g. the distribution
+        # default 768 for a model that returns 1536); probe the actual embedding
+        # output so the created index matches the vectors the server will embed.
+        model_info = resolve_embedding_dimension(ogx_client=ogx_client, model_info=ogx_models)
         vector_store = ogx_client.vector_stores.create(
             name="test_vector_store",
             extra_body={
-                "embedding_model": ogx_models.embedding_model.id,
-                "embedding_dimension": ogx_models.embedding_dimension,
+                "embedding_model": model_info.embedding_model.id,
+                "embedding_dimension": model_info.embedding_dimension,
                 "provider_id": vector_io_provider,
             },
         )
