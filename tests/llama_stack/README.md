@@ -49,6 +49,7 @@ OC_BINARY_PATH=/usr/local/sbin/oc                 # Optional
 LLS_CORE_VLLM_URL=<LLAMA-3.2-3b-ENDPOINT>/v1  (ends with /v1)
 LLS_CORE_INFERENCE_MODEL=<LLAMA-3.2-3b-MODEL_NAME>
 LLS_CORE_VLLM_API_TOKEN=<LLAMA-3.2-3b-TOKEN>
+# LLS_CORE_EMBEDDING_DIMENSION=1536  # Optional — set to the real dimension of LLS_CORE_EMBEDDING_MODEL (e.g. 1536 for text-embedding-3-small) when the server default (768) is stale
 LLS_VECTOR_IO_MILVUS_IMAGE=<CUSTOM-MILVUS-IMAGE>  # Optional
 LLS_VECTOR_IO_MILVUS_TOKEN=<CUSTOM-MILVUS-TOKEN>  # Optional
 LLS_VECTOR_IO_ETCD_IMAGE=<CUSTOM-ETCD-IMAGE>      # Optional
