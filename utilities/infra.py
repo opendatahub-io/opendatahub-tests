@@ -555,6 +555,104 @@ def login_with_user_password(api_address: str, user: str, password: str | None =
     return bool(re.search(r"Login successful|Logged into", out))
 
 
+def current_kube_context() -> str:
+    """Return the active kubeconfig context name.
+
+    Returns:
+        str: Name from ``oc config current-context``.
+
+    Raises:
+        RuntimeError: If the command fails or prints no context.
+    """
+    success, out, err = run_command(
+        command=["oc", "config", "current-context"],
+        hide_log_command=True,
+        verify_stderr=False,
+    )
+    context = (out or "").strip()
+    if not success or not context:
+        detail = (err or out or "current-context").strip()
+        raise RuntimeError(f"Failed to determine current kube context: {detail}")
+    return context
+
+
+def current_oc_user() -> str:
+    """Return the user reported by ``oc whoami``.
+
+    Returns:
+        str: The current oc user.
+
+    Raises:
+        RuntimeError: If ``oc whoami`` fails or prints no user.
+    """
+    success, out, err = run_command(command=["oc", "whoami"], hide_log_command=True, verify_stderr=False)
+    user = (out or "").strip()
+    if not success or not user:
+        detail = (err or out or "oc whoami failed").strip()
+        raise RuntimeError(f"Failed to determine current oc user: {detail}")
+    return user
+
+
+def restore_admin_kube_context(context_name: str, expected_user: str) -> None:
+    """Switch oc back to the admin context captured before a test-user login.
+
+    ``oc whoami`` prints ``kube:admin``, and ``oc login -u kube:admin`` fails with
+    ``username kube:admin is invalid for basic auth``. The admin credentials are
+    already stored on ``context_name``. A failed ``oc whoami`` before the switch
+    still selects that context.
+
+    Args:
+        context_name: Kubeconfig context captured before the test-user login.
+        expected_user: User ``oc whoami`` must report after the switch.
+
+    Raises:
+        RuntimeError: If the context switch fails or the resulting user differs.
+    """
+    try:
+        already_expected = current_oc_user() == expected_user
+    except RuntimeError as exc:
+        LOGGER.info(f"oc whoami failed before restoring '{context_name}': {exc}")
+        already_expected = False
+    if already_expected:
+        LOGGER.info(f"oc is already '{expected_user}'")
+        return
+
+    success, _out, err = run_command(
+        command=["oc", "config", "use-context", context_name],
+        hide_log_command=True,
+        verify_stderr=False,
+    )
+    if not success:
+        detail = (err or "").strip()
+        raise RuntimeError(f"Failed to switch kube context to '{context_name}': {detail}")
+
+    actual = current_oc_user()
+    if actual != expected_user:
+        raise RuntimeError(f"Restored context '{context_name}' but oc user is '{actual}', expected '{expected_user}'")
+    LOGGER.info(f"Restored kube context '{context_name}' as '{actual}'")
+
+
+def require_oc_user(expected_user: str) -> None:
+    """Require the oc CLI to already be ``expected_user``.
+
+    Does not call ``oc login``. A basic-auth login as ``kube:admin`` is rejected
+    because that username contains ``:``.
+
+    Args:
+        expected_user: User ``oc whoami`` must already report.
+
+    Raises:
+        RuntimeError: If the current oc user is not ``expected_user``.
+    """
+    actual = current_oc_user()
+    if actual == expected_user:
+        return
+    raise RuntimeError(
+        f"oc user is '{actual}', expected '{expected_user}'. "
+        "Not attempting oc login; restore the admin kubeconfig context instead."
+    )
+
+
 @cache
 def is_disconnected_cluster(client: DynamicClient) -> bool:
     """Check if the cluster is disconnected (air-gapped) based on OperatorHub disableAllDefaultSources."""
