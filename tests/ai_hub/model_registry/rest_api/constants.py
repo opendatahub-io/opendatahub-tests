@@ -1,6 +1,6 @@
 from typing import Any
 
-from tests.ai_hub.constants import MODEL_ARTIFACT, MODEL_REGISTRY_BASE_URI  # noqa: F401
+from tests.ai_hub.constants import MODEL_ARTIFACT, MODEL_REGISTRY_BASE_URI  # ruff: ignore[unused-import]
 
 MODEL_REGISTER: dict[str, Any] = {
     "name": "model-rest-api",

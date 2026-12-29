@@ -111,7 +111,7 @@ def current_client_token(admin_client: DynamicClient) -> str:
 def teardown_resources(pytestconfig: pytest.Config) -> bool:
     delete_resources = True
 
-    if pytestconfig.option.pre_upgrade:  # noqa: SIM102
+    if pytestconfig.option.pre_upgrade:  # ruff: ignore[collapsible-if]
         if delete_resources := pytestconfig.option.delete_pre_upgrade_resources:
             LOGGER.warning("Upgrade resources will be deleted")
 
@@ -305,11 +305,11 @@ def modelcar_yaml_config(pytestconfig: pytest.Config) -> dict[str, Any] | None:
     config_path = pytestconfig.option.model_car_yaml_path
     if not config_path:
         return None
-    with open(config_path, "r") as file:
+    with open(config_path) as file:
         try:
             modelcar_yaml = yaml.safe_load(file)
             if not isinstance(modelcar_yaml, dict):
-                raise ValueError("modelcar.yaml should contain a dictionary.")  # noqa: TRY004
+                raise ValueError("modelcar.yaml should contain a dictionary.")  # ruff: ignore[type-check-without-type-error]
             return modelcar_yaml
         except yaml.YAMLError as e:
             raise ValueError(f"Error parsing modelcar.yaml: {e}") from e
@@ -412,7 +412,7 @@ def use_unprivileged_client(pytestconfig: pytest.Config) -> bool:
         return literal_eval(_use_unprivileged_client)
 
     else:
-        raise ValueError(  # noqa: TRY004
+        raise ValueError(  # ruff: ignore[type-check-without-type-error]
             "use_unprivileged_client is not defined.\n"
             "Either pass with `--use-unprivileged-client` or "
             "set in `use_unprivileged_client` in `tests/global_config.py`"

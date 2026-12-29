@@ -238,7 +238,7 @@ def get_input_query(model_format_config: dict[str, Any], protocol: str) -> dict[
     if isinstance(input_query_or_path, dict):
         return input_query_or_path
     elif os.path.exists(input_query_or_path):
-        with open(input_query_or_path, "r", encoding="utf-8") as f:
+        with open(input_query_or_path, encoding="utf-8") as f:
             return json.load(f)
     else:
         raise ValueError(f"Invalid input query or path: {input_query_or_path!r}")

@@ -222,7 +222,7 @@ def wait_for_ogx_client_ready(client: OgxClient) -> bool:
         LOGGER.debug(f"Base URL: {client.base_url}, Error type: {type(error)}, Error details: {error!s}")
         return False
 
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.warning(f"Unexpected error checking OGX readiness: {e}")
         return False
 

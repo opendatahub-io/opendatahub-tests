@@ -29,9 +29,9 @@ class TGISGRPCPlugin:
         self.request_func = self.make_grpc_request_stream if streaming else self.make_grpc_request
 
     def _get_server_certificate(self, port: int) -> str:
-        if sys.version_info >= (3, 10):  # noqa: UP036
+        if sys.version_info >= (3, 10):  # ruff: ignore[outdated-version-block]
             return ssl.get_server_certificate((self.host, port))
-        ssl.SSLContext  # noqa: B018
+        ssl.SSLContext  # ruff: ignore[useless-expression]
         context = ssl.SSLContext()
         with (
             socket.create_connection((self.host, port)) as sock,

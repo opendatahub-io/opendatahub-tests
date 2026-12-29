@@ -165,7 +165,7 @@ def upload_test_model_to_s3_from_image(
         except TimeoutExpiredError:
             try:
                 LOGGER.error("SeaweedFS uploader pod failed", logs=upload_pod.log(container="seaweedfs-uploader"))
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
                 LOGGER.warning(f"Could not retrieve SeaweedFS uploader logs: {error}")
             collect_pod_information(pod=upload_pod)
             raise
@@ -174,7 +174,7 @@ def upload_test_model_to_s3_from_image(
         try:
             upload_logs = upload_pod.log()
             LOGGER.info(f"Upload logs: {upload_logs}")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Could not retrieve upload logs: {e}")
 
         LOGGER.info(

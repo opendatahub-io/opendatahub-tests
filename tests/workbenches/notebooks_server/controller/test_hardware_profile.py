@@ -129,7 +129,7 @@ def hwp_notebook_pod(
     except (TimeoutError, TimeoutExpiredError) as timeout_err:
         try:
             pod_exists = pod.exists
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning("Failed to verify pod existence after timeout")
             pod_exists = False
 

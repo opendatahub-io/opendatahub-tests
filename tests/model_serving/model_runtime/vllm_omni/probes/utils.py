@@ -79,7 +79,7 @@ def exec_http_probe(pod: Pod, http_get: dict[str, Any]) -> str:
     curl_cmd.append(url)
     try:
         return pod.execute(command=curl_cmd, container=Containers.KSERVE_CONTAINER_NAME).strip()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.debug(event="HTTP probe exec failed; treating as non-200", pod=pod.name, error=str(exc))
         return "000"
 
@@ -122,7 +122,7 @@ def safe_exec_health_probe(pod: Pod, http_get: dict[str, Any]) -> str:
     """
     try:
         return exec_http_probe(pod=pod, http_get=http_get)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
         LOGGER.debug(event="health probe exec failed; treating as non-200", pod=pod.name, error=str(exc))
         return "000"
 
@@ -147,7 +147,7 @@ def wait_for_pod_running(admin_client: DynamicClient, isvc: InferenceService) ->
             for pod in pods:
                 if pod.instance.status.phase == "Running":
                     return pod
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.debug(event="pod not yet Running, retrying", error=str(exc))
         time.sleep(HEALTH_POLL_INTERVAL_SECONDS)
 

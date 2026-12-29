@@ -201,7 +201,7 @@ def _resolve_ca_cert(client: DynamicClient) -> str:
     """Get CA cert path for TLS verification. Returns path or empty string."""
     try:
         return get_ca_bundle(client=client, deployment_mode="raw")
-    except Exception:  # noqa: BLE001
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]
         return ""
 
 
@@ -933,7 +933,7 @@ def send_prefix_cache_requests(
                 inference_base_url=inference_base_url,
                 request_model_name=request_model_name,
             )
-        except Exception as error:  # noqa: BLE001 - preserve all request diagnostics
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - preserve all request diagnostics
             failures += 1
             error_message = str(error).replace(token, "***REDACTED***")[:500]
             failure_details.append(f"attempt {successful + failures}: {type(error).__name__}: {error_message}")
@@ -1220,7 +1220,7 @@ def _llmisvc_readiness_diagnostics(llmisvc: LLMInferenceService) -> str:
     ]:
         try:
             sections.append(f"\n {label}:\n{func()}")
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             sections.append(f"\n {label}:\n  (failed to collect)")
     sections.append(separator + "\n")
     return "\n".join(sections)

@@ -165,12 +165,12 @@ def _patch_add_handler(queue_handler: _StructlogQueueHandler) -> None:
     logging.Logger.addHandler = _patched  # type: ignore[method-assign]
 
 
-class RedactedString(str):  # noqa: FURB189
+class RedactedString(str):  # ruff: ignore[subclass-builtin]
     """
     Used to redact the representation of a sensitive string.
     """
 
-    def __new__(cls, *, value: object) -> RedactedString:  # noqa: PYI034
+    def __new__(cls, *, value: object) -> RedactedString:  # ruff: ignore[non-self-return-type]
         return super().__new__(cls, value)
 
     def __repr__(self) -> str:

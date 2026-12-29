@@ -258,7 +258,7 @@ def _kyverno_replace_image_registry_policy_exists() -> bool:
     """Return True if the Kyverno replace-image-registry ClusterPolicy is active on the cluster."""
     try:
         return KyvernoClusterPolicy(client=get_client(), name="replace-image-registry").exists
-    except Exception:  # noqa: BLE001
+    except Exception:  # ruff: ignore[catch-exception-or-base-exception]
         return False
 
 
@@ -389,7 +389,7 @@ def pytest_sessionstart(session: Session) -> None:
             value = log_cli_override.split("=", 1)[1].lower()
             enable_console_value = value not in ("false", "0", "no", "off")
 
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # ruff: ignore[catch-exception-or-base-exception]
         # If there's any issue with option detection, fall back to default behavior
         LOGGER.error(f"Error detecting log_cli option: {e}")
         enable_console_value = True
@@ -492,7 +492,7 @@ def pytest_runtest_setup(item: Item) -> None:
                 test_name=f"{item.fspath}::{item.name}",
                 start_time=int(datetime.datetime.now().timestamp()),
             )
-        except Exception as db_exception:  # noqa: BLE001
+        except Exception as db_exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.error(f"Database error: {db_exception}. Must-gather collection may not be accurate")
 
     if KServeDeploymentType.RAW_DEPLOYMENT.lower() in item.keywords:
@@ -585,7 +585,7 @@ def pytest_exception_interact(node: Item | Collector, call: CallInfo[Any], repor
         try:
             db = node.config.option.must_gather_db
             test_start_time = db.get_test_start_time(test_name=test_name)
-        except Exception as db_exception:  # noqa: BLE001
+        except Exception as db_exception:  # ruff: ignore[catch-exception-or-base-exception]
             test_start_time = 0
             LOGGER.warning(f"Error: {db_exception} in accessing database.")
 
@@ -596,7 +596,7 @@ def pytest_exception_interact(node: Item | Collector, call: CallInfo[Any], repor
                 target_dir=os.path.join(get_must_gather_collector_dir(), "pytest_exception_interact"),
             )
 
-        except Exception as current_exception:  # noqa: BLE001
+        except Exception as current_exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to collect logs: {test_name}: {current_exception} {traceback.format_exc()}")
 
 

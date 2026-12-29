@@ -163,7 +163,7 @@ def create_ca_bundle_with_router_cert(
     router_ca_b64 = router_secret.instance.data.get("tls.crt")
     if router_ca_b64:
         router_ca_content = base64.b64decode(router_ca_b64).decode("utf-8")
-        with open(ca_bundle_path, "r", encoding="utf-8") as bundle:
+        with open(ca_bundle_path, encoding="utf-8") as bundle:
             bundle_content = bundle.read()
         if router_ca_content not in bundle_content:
             with open(ca_bundle_path, "a", encoding="utf-8") as bundle_append:
@@ -203,7 +203,7 @@ def router_ca_bundle_env(client: DynamicClient) -> Generator[str, Any]:
                 bundle = get_ca_bundle(client=client)
                 last_error = None
                 break
-            except Exception as error:  # noqa: BLE001 - resolution is best-effort
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - resolution is best-effort
                 last_error = error
                 # Space the attempts out: fast API errors during a short
                 # outage would otherwise burn all three attempts before the

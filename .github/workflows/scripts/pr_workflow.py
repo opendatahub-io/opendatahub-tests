@@ -35,7 +35,7 @@ class PrBaseClass:
         pr_size_action_name: str = "add-pr-size-label"
         welcome_comment_action_name: str = "add-welcome-comment-set-assignee"
         build_push_pr_image_action_name: str = "push-container-on-comment"
-        supported_actions: set[str] = {  # noqa: RUF012
+        supported_actions: set[str] = {  # ruff: ignore[mutable-class-default]
             pr_size_action_name,
             add_remove_labels_action_name,
             welcome_comment_action_name,
@@ -258,10 +258,8 @@ class PrLabeler(PrBaseClass):
 
             return
 
-        elif (
-            self.event_name == "pull_request_review"
-            or self.event_name == "workflow_run"
-            and self.event_action == "submitted"
+        elif self.event_name == "pull_request_review" or (
+            self.event_name == "workflow_run" and self.event_action == "submitted"
         ):
             self.pull_request_review_label_actions()
 

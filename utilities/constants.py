@@ -124,7 +124,7 @@ class Protocols:
     GRPC: str = "grpc"
     REST: str = "rest"
     TCP: str = "TCP"
-    TCP_PROTOCOLS: set[str] = {HTTP, HTTPS}  # noqa: RUF012
+    TCP_PROTOCOLS: set[str] = {HTTP, HTTPS}  # ruff: ignore[mutable-class-default]
     ALL_SUPPORTED_PROTOCOLS: set[str] = TCP_PROTOCOLS.union({GRPC})
 
 
@@ -157,7 +157,7 @@ class AcceleratorType:
     CPU_x86: str = "cpu_x86"
     CPU_POWER: str = "cpu_power"
     CPU_Z: str = "cpu_z"
-    SUPPORTED_LISTS: list[str] = [  # noqa: RUF012
+    SUPPORTED_LISTS: list[str] = [  # ruff: ignore[mutable-class-default]
         NVIDIA,
         NVIDIA_ARM,
         AMD,
@@ -232,7 +232,7 @@ class DscComponents:
         AIGATEWAY_READY: str = "AIGatewayReady"
         MODELS_AS_SERVICE_READY: str = "ModelsAsServiceReady"
 
-    COMPONENT_MAPPING: dict[str, str] = {  # noqa: RUF012
+    COMPONENT_MAPPING: dict[str, str] = {  # ruff: ignore[mutable-class-default]
         MODELMESHSERVING: ConditionType.MODEL_MESH_SERVING_READY,
         KSERVE: ConditionType.KSERVE_READY,
         MODELREGISTRY: ConditionType.MODEL_REGISTRY_READY,
@@ -332,7 +332,7 @@ class Containers:
 
 
 class RunTimeConfigs:
-    ONNX_OPSET13_RUNTIME_CONFIG: dict[str, Any] = {  # noqa: RUF012
+    ONNX_OPSET13_RUNTIME_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
         "runtime-name": ModelInferenceRuntime.ONNX_RUNTIME,
         "model-format": {ModelFormat.ONNX: ModelVersion.OPSET13},
     }
@@ -373,7 +373,7 @@ class OCIRegistry:
 
     class PodConfig:
         REGISTRY_IMAGE: str = SharedImages.ZOT_REGISTRY
-        REGISTRY_BASE_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        REGISTRY_BASE_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "args": None,
             "labels": {
                 "maistra.io/expose-route": "true",
@@ -406,7 +406,7 @@ class MinIo:
 
     class PodConfig:
         KSERVE_MINIO_IMAGE: str = SharedImages.MINIO_KSERVE
-        MINIO_BASE_LABELS_ANNOTATIONS: dict[str, Any] = {  # noqa: RUF012
+        MINIO_BASE_LABELS_ANNOTATIONS: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "labels": {
                 "maistra.io/expose-route": "true",
             },
@@ -415,27 +415,27 @@ class MinIo:
             },
         }
 
-        MINIO_BASE_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        MINIO_BASE_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "args": ["server", "/data1"],
             **MINIO_BASE_LABELS_ANNOTATIONS,
         }
 
-        QWEN_MINIO_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        QWEN_MINIO_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "image": SharedImages.MINIO_QWEN,
             **MINIO_BASE_CONFIG,
         }
 
-        QWEN_HAP_BPIV2_MINIO_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        QWEN_HAP_BPIV2_MINIO_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "image": SharedImages.MINIO_QWEN_HAP_BPIV2,
             **MINIO_BASE_CONFIG,
         }
 
-        KSERVE_MINIO_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        KSERVE_MINIO_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "image": KSERVE_MINIO_IMAGE,
             **MINIO_BASE_CONFIG,
         }
 
-        MODEL_REGISTRY_MINIO_CONFIG: dict[str, Any] = {  # noqa: RUF012
+        MODEL_REGISTRY_MINIO_CONFIG: dict[str, Any] = {  # ruff: ignore[mutable-class-default]
             "image": SharedImages.MINIO_MODEL_REGISTRY,
             "args": ["server", "/data"],
             **MINIO_BASE_LABELS_ANNOTATIONS,

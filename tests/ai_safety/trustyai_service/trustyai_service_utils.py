@@ -143,7 +143,7 @@ class TrustyAIServiceClient:
             requests.Response: Response from upload request.
         """
 
-        with open(data_path, "r") as file:
+        with open(data_path) as file:
             data = file.read()
 
         LOGGER.info(f"Uploading data to TrustyAIService: {data_path}")
@@ -158,7 +158,7 @@ class TrustyAIServiceClient:
         Returns:
             requests.Response: Response from upload request.
         """
-        with open(data_path, "r") as file:
+        with open(data_path) as file:
             raw_data = file.read().encode("utf-8")
 
         compressed = gzip.compress(data=raw_data)
@@ -344,7 +344,7 @@ def send_inferences_and_verify_trustyai_service_registered(
         for file_name in files:
             file_path = os.path.join(root, file_name)
 
-            with open(file_path, "r") as file:
+            with open(file_path) as file:
                 data = file.read()
 
             current_observations = get_num_observations_from_trustyai_service(
@@ -618,7 +618,7 @@ def _verify_upload_and_check_observations(
         data_path (str): Path to the data file to be uploaded.
         upload_fn: Callable that performs the upload and returns a requests.Response.
     """
-    with open(data_path, "r") as file:
+    with open(data_path) as file:
         data = file.read()
 
     expected_num_observations: int = (

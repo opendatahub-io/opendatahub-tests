@@ -26,7 +26,7 @@ def find_all_python_files(root_dir: Path) -> list[str]:
 
 
 def check_file_for_violations(filepath: str) -> dict[str, set[str]]:
-    with open(filepath, "r") as f:
+    with open(filepath) as f:
         content = f.read()
     violations = set()
     kinds = set()

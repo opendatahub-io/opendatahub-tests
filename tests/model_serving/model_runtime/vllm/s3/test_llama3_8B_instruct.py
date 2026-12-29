@@ -1,4 +1,4 @@
-# noqa: N999
+# ruff: ignore[invalid-module-name]
 from collections.abc import Generator
 from typing import Any
 

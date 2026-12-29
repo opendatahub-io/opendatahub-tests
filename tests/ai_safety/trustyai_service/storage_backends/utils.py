@@ -330,7 +330,7 @@ def get_pod_logs(client: DynamicClient, namespace: str, label_selector: str) -> 
     for pod in Pod.get(client=client, namespace=namespace, label_selector=label_selector):
         try:
             logs.append(pod.log(container=TRUSTYAI_SERVICE_NAME))
-        except Exception as exc:  # noqa: BLE001 - a crash-looping pod may not have a readable log yet
+        except Exception as exc:  # ruff: ignore[catch-exception-or-base-exception] - a crash-looping pod may not have a readable log yet
             LOGGER.warning(f"Could not read logs from pod {pod.name}: {exc}")
     return "\n".join(logs)
 

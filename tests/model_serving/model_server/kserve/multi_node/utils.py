@@ -87,11 +87,8 @@ def delete_multi_node_pod_by_role(client: DynamicClient, isvc: InferenceService,
     pods = get_pods_by_isvc_label(client=client, isvc=isvc)
 
     for pod in pods:
-        if (
-            role == WORKER_POD_ROLE
-            and WORKER_POD_ROLE in pod.name
-            or role == HEAD_POD_ROLE
-            and WORKER_POD_ROLE not in pod.name
+        if (role == WORKER_POD_ROLE and WORKER_POD_ROLE in pod.name) or (
+            role == HEAD_POD_ROLE and WORKER_POD_ROLE not in pod.name
         ):
             pod.delete(wait=True)
 

@@ -397,7 +397,7 @@ def isolation_tenant_governance(
                         teardown=teardown_resources,
                     )
                 )
-            except Exception as error:  # noqa: BLE001 -- collect per-tenant failures, fail once with full context
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] -- collect per-tenant failures, fail once with full context
                 tenant_outcomes.append(
                     f"Tenant {tenant_label} ({aitenant_name}, namespace={tenant_namespace_name}): FAILED\n{error}"
                 )

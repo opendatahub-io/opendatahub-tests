@@ -217,7 +217,7 @@ def run_seaweedfs_uploader_pod(
         except TimeoutExpiredError:
             try:
                 LOGGER.error("SeaweedFS uploader pod failed", logs=upload_pod.log(container="seaweedfs-uploader"))
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
                 LOGGER.warning(f"Could not retrieve SeaweedFS uploader logs: {error}")
             collect_pod_information(pod=upload_pod)
             raise

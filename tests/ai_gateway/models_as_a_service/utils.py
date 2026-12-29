@@ -1260,7 +1260,7 @@ def _revoke_orphaned_duplicate_keys(
                     f"orphan-key dedupe: revoking key id={duplicate.get('id')} failed with "
                     f"status={revoke_response.status_code}"
                 )
-        except Exception as error:  # noqa: BLE001 - one duplicate must not stop the rest
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - one duplicate must not stop the rest
             LOGGER.warning(
                 f"orphan-key dedupe: revoking key id={duplicate.get('id')} raised, "
                 f"continuing with remaining duplicates",
@@ -1323,7 +1323,7 @@ def create_api_key(
             ocp_user_token=ocp_user_token,
             extra_headers=extra_headers,
         )
-    except Exception as error:  # noqa: BLE001 - snapshot availability is best effort
+    except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - snapshot availability is best effort
         LOGGER.warning(f"orphan-key dedupe: same-name key snapshot unavailable, skipping cleanup: {error}")
         preexisting_key_ids = None
 
@@ -1342,7 +1342,7 @@ def create_api_key(
                 ocp_user_token=ocp_user_token,
                 extra_headers=extra_headers,
             )
-        except Exception as error:  # noqa: BLE001 - dedupe is best effort
+        except Exception as error:  # ruff: ignore[catch-exception-or-base-exception] - dedupe is best effort
             LOGGER.warning(f"orphan-key dedupe failed: {error}")
 
     response: requests.Response | None = None

@@ -44,7 +44,7 @@ def spark_running_execution(client: DynamicClient, spark_app: SparkApplication) 
         if driver_name:
             try:
                 driver_logs = Pod(client=client, name=driver_name, namespace=spark_app.namespace).log(tail_lines=200)
-            except Exception as error:  # noqa: BLE001
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
                 driver_logs = f"Unable to retrieve driver logs: {error}"
         raise RuntimeError(
             f"SparkApplication {spark_app.name} failed: {application_state}. Driver logs:\n{driver_logs}"

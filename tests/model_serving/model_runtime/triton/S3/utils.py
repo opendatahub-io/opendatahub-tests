@@ -68,7 +68,7 @@ def send_grpc_request(url: str, input_data: dict[str, Any], root_dir: str, insec
             args.insert(args.index("-d") + 1, "@")
 
             try:
-                with open(tmpfile.name, "r") as f:
+                with open(tmpfile.name) as f:
                     proc = subprocess.run(
                         args=args,
                         stdin=f,
@@ -191,5 +191,5 @@ def get_template_name(protocol: str, accelerator_type: str | None) -> str:
 
 
 def load_json(path: str) -> dict[str, Any]:
-    with open(path, "r") as f:
+    with open(path) as f:
         return json.load(f)

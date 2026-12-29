@@ -775,7 +775,7 @@ def _get_combined_ca_certificate(admin_client: DynamicClient, namespace: str) ->
 
         ca_bundle_path = get_ca_bundle(admin_client)
         if ca_bundle_path:
-            with open(ca_bundle_path, "r") as f:
+            with open(ca_bundle_path) as f:
                 return f.read().strip()
         return ""
 
@@ -1987,7 +1987,7 @@ def submit_pvc_job(
                 job_id=job_id,
                 hard_delete=True,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to delete PVC evaluation job {job_id} during teardown")
 
 
@@ -2059,7 +2059,7 @@ def submit_git_job(
                 job_id=job_id,
                 hard_delete=True,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to delete git evaluation job {job_id} during teardown")
 
 
@@ -2146,7 +2146,7 @@ def submit_hf_job(
                 job_id=job_id,
                 hard_delete=True,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:  # ruff: ignore[catch-exception-or-base-exception]
             LOGGER.warning(f"Failed to delete HF evaluation job {job_id} during teardown")
 
 
