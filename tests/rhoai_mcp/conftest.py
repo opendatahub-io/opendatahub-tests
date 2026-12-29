@@ -1,3 +1,4 @@
+import ssl
 from collections.abc import Generator
 from typing import Any
 from urllib.parse import urlparse
@@ -384,7 +385,7 @@ def rhoai_mcp_route(
 @pytest.fixture(scope="class")
 def rhoai_mcp_transport(
     rhoai_mcp_endpoint_url: str,
-    rhoai_mcp_ca_bundle: str,
+    rhoai_mcp_ssl_context: ssl.SSLContext,
     rhoai_mcp_ready: None,
     current_client_token: str,
 ) -> StreamableHttpTransport:
@@ -392,7 +393,7 @@ def rhoai_mcp_transport(
     return StreamableHttpTransport(
         url=rhoai_mcp_endpoint_url,
         auth=str(current_client_token),
-        verify=rhoai_mcp_ca_bundle,
+        verify=rhoai_mcp_ssl_context,
     )
 
 
@@ -400,6 +401,12 @@ def rhoai_mcp_transport(
 def rhoai_mcp_ca_bundle(admin_client: DynamicClient) -> str:
     """CA bundle file for verifying TLS on the rhoai-mcp route."""
     return create_ca_bundle_file(client=admin_client)
+
+
+@pytest.fixture(scope="class")
+def rhoai_mcp_ssl_context(rhoai_mcp_ca_bundle: str) -> ssl.SSLContext:
+    """TLS context that trusts the CA bundle for the rhoai-mcp route."""
+    return ssl.create_default_context(cafile=rhoai_mcp_ca_bundle)
 
 
 @pytest.fixture(scope="class")
@@ -541,7 +548,7 @@ def mcp_model_deployer_token(
 @pytest.fixture(scope="class")
 def mcp_model_deployer_transport(
     rhoai_mcp_endpoint_url: str,
-    rhoai_mcp_ca_bundle: str,
+    rhoai_mcp_ssl_context: ssl.SSLContext,
     rhoai_mcp_ready: None,
     mcp_model_deployer_token: str,
 ) -> StreamableHttpTransport:
@@ -549,7 +556,7 @@ def mcp_model_deployer_transport(
     return StreamableHttpTransport(
         url=rhoai_mcp_endpoint_url,
         auth=mcp_model_deployer_token,
-        verify=rhoai_mcp_ca_bundle,
+        verify=rhoai_mcp_ssl_context,
     )
 
 
@@ -626,7 +633,7 @@ def rbac_reader_token(
 @pytest.fixture(scope="class")
 def rbac_reader_transport(
     rhoai_mcp_endpoint_url: str,
-    rhoai_mcp_ca_bundle: str,
+    rhoai_mcp_ssl_context: ssl.SSLContext,
     rhoai_mcp_ready: None,
     rbac_reader_token: str,
 ) -> StreamableHttpTransport:
@@ -634,7 +641,7 @@ def rbac_reader_transport(
     return StreamableHttpTransport(
         url=rhoai_mcp_endpoint_url,
         auth=rbac_reader_token,
-        verify=rhoai_mcp_ca_bundle,
+        verify=rhoai_mcp_ssl_context,
     )
 
 
@@ -720,7 +727,7 @@ def rbac_deployer_token(
 @pytest.fixture(scope="class")
 def rbac_deployer_transport(
     rhoai_mcp_endpoint_url: str,
-    rhoai_mcp_ca_bundle: str,
+    rhoai_mcp_ssl_context: ssl.SSLContext,
     rhoai_mcp_ready: None,
     rbac_deployer_token: str,
 ) -> StreamableHttpTransport:
@@ -728,5 +735,5 @@ def rbac_deployer_transport(
     return StreamableHttpTransport(
         url=rhoai_mcp_endpoint_url,
         auth=rbac_deployer_token,
-        verify=rhoai_mcp_ca_bundle,
+        verify=rhoai_mcp_ssl_context,
     )

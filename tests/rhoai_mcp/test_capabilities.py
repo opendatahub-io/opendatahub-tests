@@ -26,11 +26,17 @@ class TestRhoaiMcpCapabilities:
         rhoai_mcp_transport: StreamableHttpTransport,
     ) -> None:
         """Given rhoai-mcp is deployed and healthy
-        When an authenticated MCP client initializes a session
+        When an authenticated MCP client negotiates a session
         Then the server advertises tools, resources, and prompts capabilities
         """
         async with Client(rhoai_mcp_transport) as client:
-            caps = client.initialize_result.capabilities
+            caps = getattr(client, "server_capabilities", None)
+            if caps is None:
+                # FastMCP 3.x exposes capabilities through the initialize handshake.
+                initialize_result = client.initialize_result
+                if initialize_result is not None:
+                    caps = initialize_result.capabilities
+            assert caps is not None, "Server did not advertise capabilities"
             assert caps.tools is not None, "Server did not advertise tools capability"
             assert caps.resources is not None, "Server did not advertise resources capability"
             assert caps.prompts is not None, "Server did not advertise prompts capability"
