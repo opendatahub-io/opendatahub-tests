@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from json import JSONDecodeError
@@ -14,6 +15,7 @@ from kubernetes.dynamic.exceptions import NotFoundError, ResourceNotFoundError
 from ocp_resources.config_map import ConfigMap
 from ocp_resources.custom_resource_definition import CustomResourceDefinition
 from ocp_resources.data_science_cluster import DataScienceCluster
+from ocp_resources.deployment import Deployment
 from ocp_resources.endpoints import Endpoints
 from ocp_resources.gateway_gateway_networking_k8s_io import Gateway
 from ocp_resources.group import Group
@@ -47,6 +49,8 @@ DSC_CRD_NAME = "datascienceclusters.datasciencecluster.opendatahub.io"
 MAAS_TENANT_CONFIG_CRD_NAME = f"maastenantconfigs.{ApiGroups.MAAS_IO}"
 LEGACY_TENANT_CRD_NAME = f"tenants.{ApiGroups.MAAS_IO}"
 DEFAULT_MAAS_TENANT_NAME = "default-tenant"
+# AIGatewayReady can flip before the maas-api Deployment object exists.
+MAAS_API_DEPLOYMENT_WAIT_SECONDS: int = 180
 MaaSTenantResource = MaasTenantConfig | Tenant
 
 AITENANT_INFRA_NAMESPACE: str = "ai-tenants"
@@ -193,6 +197,43 @@ def maas_component_patch(
             aigateway_state=aigateway_state,
         )
     return maas_under_kserve_component_patch(models_as_a_service_state=models_as_a_service_state)
+
+
+def wait_for_maas_api_deployment(admin_client: DynamicClient, namespace: str) -> bool:
+    """Wait until Deployment ``maas-api`` exists in ``namespace``.
+
+    Lookup errors are retried until the wait expires. The last successful lookup
+    that finds no Deployment returns False. If the wait ends on a lookup error,
+    that error is raised so an API failure is not treated as a missing Deployment.
+
+    Args:
+        admin_client: Client used to read the Deployment.
+        namespace: Namespace to search.
+
+    Returns:
+        True when the Deployment exists, False when it is absent after the wait.
+
+    Raises:
+        Exception: The last lookup error when API failures consume the wait.
+    """
+    poll_seconds = 5
+    deadline = time.monotonic() + MAAS_API_DEPLOYMENT_WAIT_SECONDS
+    max_attempts = (MAAS_API_DEPLOYMENT_WAIT_SECONDS // poll_seconds) + 1
+    last_error: Exception | None = None
+    for _attempt in range(max_attempts):
+        try:
+            if Deployment(client=admin_client, name="maas-api", namespace=namespace).exists:
+                return True
+            last_error = None
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_seconds, remaining))
+    if last_error is not None:
+        raise last_error
+    return False
 
 
 def wait_for_maas_controller_ready(

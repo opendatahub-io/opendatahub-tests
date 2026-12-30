@@ -41,6 +41,7 @@ from tests.ai_gateway.models_as_a_service.observability.utils import get_maas_co
 from tests.ai_gateway.models_as_a_service.utils import (
     AIGATEWAY_GATEWAY_CLASS_NAME,
     AITENANT_INFRA_NAMESPACE,
+    MAAS_API_DEPLOYMENT_WAIT_SECONDS,
     build_maas_headers,
     capture_maas_dsc_components_patch,
     create_maas_group,
@@ -62,6 +63,7 @@ from tests.ai_gateway.models_as_a_service.utils import (
     revoke_token,
     verify_chat_completions,
     wait_for_authorino_auth_path,
+    wait_for_maas_api_deployment,
     wait_for_maas_controller_ready,
 )
 from utilities.constants import (
@@ -74,7 +76,14 @@ from utilities.constants import (
 )
 from utilities.general import generate_random_name, wait_for_oauth_openshift_deployment
 from utilities.image_constants import SharedImages
-from utilities.infra import create_ns, get_openshift_token, login_with_user_password, s3_endpoint_secret
+from utilities.infra import (
+    create_ns,
+    current_kube_context,
+    get_openshift_token,
+    login_with_user_password,
+    restore_admin_kube_context,
+    s3_endpoint_secret,
+)
 from utilities.llmd_utils import create_llmisvc
 from utilities.logger import RedactedString
 from utilities.plugins.constant import OpenAIEnpoints
@@ -421,7 +430,18 @@ def maas_free_user_session(
         idp_name = maas_rbac_idp_env["idp_name"]
         secret_name = maas_rbac_idp_env["secret_name"]
 
-        idp_session: UserTestSession | None = None
+        admin_context = current_kube_context()
+        # Login creates the User. Build the session first so teardown can delete
+        # it when the admin restore after that login fails.
+        idp_session = UserTestSession(
+            idp_name=idp_name,
+            secret_name=secret_name,
+            username=username,
+            password=password,
+            original_user=original_user,
+            api_server_url=maas_api_server_url,
+            client=admin_client,
+        )
         try:
             wait_for_user_creation(
                 username=username,
@@ -429,25 +449,15 @@ def maas_free_user_session(
                 cluster_url=maas_api_server_url,
             )
 
-            LOGGER.info(f"MaaS RBAC: undoing login as test user and logging in as '{original_user}'")
-            login_with_user_password(
-                api_address=maas_api_server_url,
-                user=original_user,
-            )
+            LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
+            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
-            idp_session = UserTestSession(
-                idp_name=idp_name,
-                secret_name=secret_name,
-                username=username,
-                password=password,
-                original_user=original_user,
-                api_server_url=maas_api_server_url,
-                client=admin_client,
-            )
             LOGGER.info(f"MaaS RBAC: created FREE test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
-            if idp_session:
+            try:
+                restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            finally:
                 LOGGER.info(f"MaaS RBAC: cleaning up FREE test IDP user '{idp_session.username}'")
                 idp_session.cleanup()
 
@@ -468,7 +478,18 @@ def maas_premium_user_session(
         idp_name = maas_rbac_idp_env["idp_name"]
         secret_name = maas_rbac_idp_env["secret_name"]
 
-        idp_session: UserTestSession | None = None
+        admin_context = current_kube_context()
+        # Login creates the User. Build the session first so teardown can delete
+        # it when the admin restore after that login fails.
+        idp_session = UserTestSession(
+            idp_name=idp_name,
+            secret_name=secret_name,
+            username=username,
+            password=password,
+            original_user=original_user,
+            api_server_url=maas_api_server_url,
+            client=admin_client,
+        )
         try:
             wait_for_user_creation(
                 username=username,
@@ -476,25 +497,15 @@ def maas_premium_user_session(
                 cluster_url=maas_api_server_url,
             )
 
-            LOGGER.info(f"MaaS RBAC: undoing login as test user and logging in as '{original_user}'")
-            login_with_user_password(
-                api_address=maas_api_server_url,
-                user=original_user,
-            )
+            LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
+            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
-            idp_session = UserTestSession(
-                idp_name=idp_name,
-                secret_name=secret_name,
-                username=username,
-                password=password,
-                original_user=original_user,
-                api_server_url=maas_api_server_url,
-                client=admin_client,
-            )
             LOGGER.info(f"MaaS RBAC: created PREMIUM test IDP user session '{idp_session.username}'")
             yield idp_session
         finally:
-            if idp_session:
+            try:
+                restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            finally:
                 LOGGER.info(f"MaaS RBAC: cleaning up PREMIUM test IDP user '{idp_session.username}'")
                 idp_session.cleanup()
 
@@ -556,6 +567,7 @@ def ocp_token_for_actor(
         else:
             raise ValueError(f"Unknown actor type: {actor_type!r}")
 
+        admin_context = current_kube_context()
         LOGGER.info(f"MaaS RBAC: logging in as MaaS {actor_type} user '{user_session.username}'")
         login_successful = login_with_user_password(
             api_address=maas_api_server_url,
@@ -566,14 +578,15 @@ def ocp_token_for_actor(
 
         try:
             LOGGER.info(f"MaaS RBAC: obtaining token for user '{user_session.username}'")
-            yield get_openshift_token()
+            # The token is a string. Restore the admin context before yield so later
+            # tests in this class, including service-account checks, do not see the
+            # actor login. Class teardown runs only after those tests.
+            token = get_openshift_token()
+            LOGGER.info(f"MaaS RBAC: restoring admin kube context '{admin_context}' as '{original_user}'")
+            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
+            yield token
         finally:
-            LOGGER.info(f"MaaS RBAC: logging back in as original user '{original_user}'")
-            original_login_successful = login_with_user_password(
-                api_address=maas_api_server_url,
-                user=original_user,
-            )
-            assert original_login_successful, f"Failed to log back in as original user '{original_user}'"
+            restore_admin_kube_context(context_name=admin_context, expected_user=original_user)
 
 
 @pytest.fixture(scope="class")
@@ -931,12 +944,20 @@ def maas_api_infra_namespace(admin_client: DynamicClient) -> str:
 
     ns = Namespace(client=admin_client, name=infra_namespace)
     if ns.exists:
-        maas_api_in_infra = Deployment(client=admin_client, name="maas-api", namespace=infra_namespace)
-        if maas_api_in_infra.exists:
+        # AIGatewayReady can flip before the maas-api Deployment object exists.
+        # A single lookup then falls back to the applications namespace for the
+        # whole session and the health check fails on a Deployment that is
+        # about to be created in the infra namespace.
+        LOGGER.info(
+            f"Waiting up to {MAAS_API_DEPLOYMENT_WAIT_SECONDS}s for maas-api "
+            f"Deployment in infra namespace '{infra_namespace}'"
+        )
+        if wait_for_maas_api_deployment(admin_client=admin_client, namespace=infra_namespace):
             LOGGER.info(f"Using MaaS API infra namespace: {infra_namespace}")
             return infra_namespace
         LOGGER.warning(
-            f"Infra namespace '{infra_namespace}' exists but maas-api Deployment not found there, "
+            f"Infra namespace '{infra_namespace}' exists but maas-api Deployment was not found "
+            f"within {MAAS_API_DEPLOYMENT_WAIT_SECONDS}s, "
             f"falling back to applications namespace '{applications_namespace}'"
         )
     else:
