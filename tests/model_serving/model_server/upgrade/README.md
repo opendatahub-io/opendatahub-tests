@@ -62,6 +62,7 @@ To run a single scenario, replace the directory with the corresponding `test_upg
 ## Known limitations
 
 - **2.25.x → 3.x cross-major upgrades** use a separate pipeline and test suite.
+- **OVMS → MLServer migration window (RHOAIENG-95304)**: this branch deploys MLServer (ONNX models). Until the oldest supported pre-upgrade release branch also deploys MLServer, post-upgrade lanes may face ISVCs that were created by an OVMS branch (`openvino_ir` format). The helpers `get_upgrade_isvc_inference_config`, `get_upgrade_isvc_metrics_query`, and `get_upgrade_modelcar_storage_uri` in `utils.py` select the matching payload/metric/ModelCar by the ISVC's model format (and storage URI, since the S3 MNIST ONNX model and the `MLSERVER_ONNX` ResNet-50 ModelCar share the `onnx` format but need different payloads), so post-upgrade verification works for both. Remove the `openvino_ir` branches of these helpers once the oldest supported pre-upgrade branch deploys MLServer.
 - **CPU-only**: This suite does not cover upgrades of GPU-accelerated model deployments.
 
 ## Maintenance
