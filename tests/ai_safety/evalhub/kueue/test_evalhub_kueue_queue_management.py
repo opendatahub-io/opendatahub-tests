@@ -10,6 +10,7 @@ from tests.ai_safety.evalhub.utils import (
     WORKLOAD_INADMISSIBLE_REASONS,
     build_evalhub_kueue_job_payload,
     cleanup_evalhub_job,
+    cleanup_evalhub_jobs_and_workloads,
     cluster_queue_name,
     log_job_kueue_labels,
     submit_evalhub_job,
@@ -28,7 +29,7 @@ LOGGER = structlog.get_logger(name=__name__)
 class TestEvalHubKueueQueueRecovery:
     """Verify the queue accepts new jobs after being stopped and re-enabled."""
 
-    def test_new_job_succeeds_after_queue_reenabled(
+    def test_gated_job_fails_and_new_job_succeeds_after_queue_reenabled(
         self,
         admin_client: DynamicClient,
         evalhub_kueue_namespace: Namespace,
@@ -36,15 +37,12 @@ class TestEvalHubKueueQueueRecovery:
         evalhub_kueue_vllm_service: Service,
         evalhub_kueue_request_common: dict[str, str],
     ) -> None:
-        """TC-QM-001: A gated job resumes and completes after a stopped ClusterQueue is re-enabled.
+        """TC-QM-001: A gated job is failed, and a new job completes once the queue is re-enabled.
 
-        Kueue does not discard a workload that is held while its ClusterQueue is
-        stopped (`HoldAndDrain`); the workload stays pending until the queue is
-        re-enabled, at which point Kueue admits it and the job runs to
-        completion. EvalHub does not proactively fail inadmissible jobs. This
-        test verifies both properties: the originally-gated job recovers and
-        completes once the queue is restored, and a freshly submitted job also
-        completes.
+        The TrustyAI operator reports a job as failed with ``queue_error`` when its Kueue
+        workload is inadmissible, but leaves the Job and Workload in place. Both the failure
+        check and the cleanup must happen while the queue is still stopped, otherwise Kueue
+        may admit the gated job.
         """
         common = evalhub_kueue_request_common
 
@@ -76,8 +74,27 @@ class TestEvalHubKueueQueueRecovery:
                     log_job_kueue_labels(admin_client, evalhub_kueue_namespace.name, gated_job_id)
                     raise
 
-            gated_result = wait_for_evalhub_job(**common, job_id=gated_job_id, timeout=Timeout.TIMEOUT_10MIN)
-            validate_evalhub_job_completed(job_data=gated_result)
+                gated_result = wait_for_evalhub_job(**common, job_id=gated_job_id, timeout=Timeout.TIMEOUT_10MIN)
+                assert gated_result["status"]["state"] == "failed", (
+                    f"Expected gated job {gated_job_id} to be failed by the operator once its "
+                    f"workload became inadmissible, got status: {gated_result['status']}"
+                )
+
+                error_codes = [
+                    (benchmark.get("error_message") or {}).get("message_code")
+                    for benchmark in gated_result["status"].get("benchmarks") or []
+                ]
+                assert "queue_error" in error_codes, (
+                    f"Expected gated job {gated_job_id} to fail with queue_error, got status: {gated_result['status']}"
+                )
+
+                cleanup_evalhub_jobs_and_workloads(
+                    request_common=common,
+                    admin_client=admin_client,
+                    namespace=evalhub_kueue_namespace.name,
+                    job_ids=[gated_job_id],
+                )
+                job_ids.remove(gated_job_id)
 
             data = submit_evalhub_job(
                 **common,
