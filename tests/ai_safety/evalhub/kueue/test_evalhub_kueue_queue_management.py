@@ -10,6 +10,7 @@ from tests.ai_safety.evalhub.utils import (
     WORKLOAD_INADMISSIBLE_REASONS,
     build_evalhub_kueue_job_payload,
     cleanup_evalhub_job,
+    cleanup_evalhub_jobs_and_workloads,
     cluster_queue_name,
     log_job_kueue_labels,
     submit_evalhub_job,
@@ -38,8 +39,10 @@ class TestEvalHubKueueQueueRecovery:
     ) -> None:
         """TC-QM-001: A gated job is failed, and a new job completes once the queue is re-enabled.
 
-        EvalHub fails a job whose Kueue workload is inadmissible. The failure must be
-        observed before re-enabling the queue, otherwise Kueue may admit the job first.
+        The TrustyAI operator reports a job as failed with ``queue_error`` when its Kueue
+        workload is inadmissible, but leaves the Job and Workload in place. Both the failure
+        check and the cleanup must happen while the queue is still stopped, otherwise Kueue
+        may admit the gated job.
         """
         common = evalhub_kueue_request_common
 
@@ -76,6 +79,22 @@ class TestEvalHubKueueQueueRecovery:
                     f"Expected gated job {gated_job_id} to be failed by the operator once its "
                     f"workload became inadmissible, got status: {gated_result['status']}"
                 )
+
+                error_codes = [
+                    (benchmark.get("error_message") or {}).get("message_code")
+                    for benchmark in gated_result["status"].get("benchmarks") or []
+                ]
+                assert "queue_error" in error_codes, (
+                    f"Expected gated job {gated_job_id} to fail with queue_error, got status: {gated_result['status']}"
+                )
+
+                cleanup_evalhub_jobs_and_workloads(
+                    request_common=common,
+                    admin_client=admin_client,
+                    namespace=evalhub_kueue_namespace.name,
+                    job_ids=[gated_job_id],
+                )
+                job_ids.remove(gated_job_id)
 
             data = submit_evalhub_job(
                 **common,
