@@ -2,6 +2,7 @@ import pytest
 from ocp_resources.resource import get_client
 
 from tests.model_serving.model_server.utils import is_power_cluster
+from utilities.path_utils import resolve_repo_path
 
 # Directories or files (relative to the repo root) that cannot run on Power (ppc64le) clusters.
 # Add an entry here to deselect more tests on Power.
@@ -24,7 +25,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Confi
     if config.option.collectonly or config.option.setupplan:
         return
 
-    unsupported_paths = [config.rootpath / relative_path for relative_path in POWER_UNSUPPORTED_PATHS]
+    unsupported_paths = [resolve_repo_path(source=relative_path) for relative_path in POWER_UNSUPPORTED_PATHS]
     matching_items = [item for item in items if any(item.path.is_relative_to(path) for path in unsupported_paths)]
     if not matching_items or not _power_cluster_detected():
         return
