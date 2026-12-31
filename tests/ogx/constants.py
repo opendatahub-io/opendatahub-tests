@@ -49,6 +49,10 @@ OGX_CORE_VLLM_EMBEDDING_URL = os.getenv(
 OGX_CORE_VLLM_EMBEDDING_API_TOKEN = os.getenv("OGX_CORE_VLLM_EMBEDDING_API_TOKEN", "fake")
 OGX_CORE_VLLM_EMBEDDING_MAX_TOKENS = os.getenv("OGX_CORE_VLLM_EMBEDDING_MAX_TOKENS", "8192")
 OGX_CORE_VLLM_EMBEDDING_TLS_VERIFY = os.getenv("OGX_CORE_VLLM_EMBEDDING_TLS_VERIFY", "true")
+# Real dimension of OGX_CORE_EMBEDDING_MODEL (e.g. 1536 for text-embedding-3-small). The
+# distribution template defaults EMBEDDING_DIMENSION to 768, which is stale for models
+# with a different output size; forward it so the server registers correct model metadata.
+OGX_CORE_EMBEDDING_DIMENSION = os.getenv("OGX_CORE_EMBEDDING_DIMENSION", "")
 
 OGX_CORE_AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID", "dummy")
 OGX_CORE_AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "dummy")

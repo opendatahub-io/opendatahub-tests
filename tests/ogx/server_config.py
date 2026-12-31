@@ -6,6 +6,7 @@ import structlog
 from tests.ogx.constants import (
     GEMINI_INFERENCE_MODEL,
     HTTPS_PROXY,
+    OGX_CORE_EMBEDDING_DIMENSION,
     OGX_CORE_EMBEDDING_MODEL,
     OGX_CORE_EMBEDDING_PROVIDER_MODEL_ID,
     OGX_CORE_INFERENCE_MODEL,
@@ -101,6 +102,11 @@ def build_ogx_server_config(
             {"name": "VLLM_EMBEDDING_MAX_TOKENS", "value": OGX_CORE_VLLM_EMBEDDING_MAX_TOKENS},
             {"name": "VLLM_EMBEDDING_TLS_VERIFY", "value": OGX_CORE_VLLM_EMBEDDING_TLS_VERIFY},
         ))
+        # The distribution template defaults EMBEDDING_DIMENSION to 768 (nomic-embed);
+        # forward the provider's real dimension when configured so the server registers
+        # the embedding model with correct metadata (e.g. 1536 for text-embedding-3-small).
+        if OGX_CORE_EMBEDDING_DIMENSION:
+            env_vars.append({"name": "EMBEDDING_DIMENSION", "value": OGX_CORE_EMBEDDING_DIMENSION})
     else:
         raise ValueError(f"Unsupported embeddings provider: {embedding_provider}")
 
