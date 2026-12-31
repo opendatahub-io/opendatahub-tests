@@ -32,4 +32,3 @@ def pytest_collection_modifyitems(items: list[pytest.Item], config: pytest.Confi
 
     config.hook.pytest_deselected(items=matching_items)
     items[:] = [item for item in items if item not in matching_items]
-

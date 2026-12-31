@@ -1465,4 +1465,3 @@ def skip_if_no_supported_accelerator_type(supported_accelerator_type: str | None
             f"Found: '{supported_accelerator_type or 'None'}'. "
             f"Expected one of: {supported_gpu_accelerators}."
         )
-
