@@ -59,7 +59,7 @@ class TestBBRPostAuthSetup:
         admin_client: DynamicClient,
         bbr_gateway_namespace: str,
     ) -> None:
-        """Verify the payload-processing-plugins ConfigMap contains the expected post-auth and pre-auth plugin types."""
+        """Verify payload-processing-plugins carries Praxis or legacy IPP BBR pre/post processing config."""
         verify_bbr_plugins_configmap_has_expected_plugins(
             admin_client=admin_client,
             gateway_namespace=bbr_gateway_namespace,

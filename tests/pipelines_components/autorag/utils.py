@@ -69,6 +69,10 @@ def upload_autorag_data(client: DynamicClient, namespace: str | None) -> None:
             client=client,
             name=f"autorag-data-uploader-{uuid.uuid4().hex[:8]}",
             namespace=namespace,
+            # Label grants minio:9000 access via the DSPO minio NetworkPolicy
+            # allowlist (data-science-pipelines-operator
+            # config/internal/minio/default/networkpolicy.yaml.tmpl)
+            label={"pipelines.kubeflow.org/v2_component": "true"},
             restart_policy="Never",
             volumes=[
                 {"name": "work", "emptyDir": {}},

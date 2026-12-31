@@ -24,6 +24,7 @@ from utilities.guardrails import get_auth_headers
 class TestEvalHub:
     """Tests for basic EvalHub service health."""
 
+    @pytest.mark.promotion_gate
     def test_evalhub_health_endpoint(
         self,
         current_client_token: str,

@@ -51,6 +51,9 @@ BBR_POST_AUTH_EXPECTED_PLUGIN_TYPES: list[str] = [
     "apikey-injection",
 ]
 BBR_PRE_AUTH_EXPECTED_PLUGIN_TYPE: str = "body-field-to-header"
+BBR_PRE_AUTH_EXPECTED_FILTER: str = "json_body"
+BBR_PRE_AUTH_EXPECTED_RESOLVER_FILTER: str = "llmisvc_model_provider_resolver"
+BBR_POST_AUTH_EXPECTED_PRAXIS_FILTERS: list[str] = ["headers", "request_id", "stream_usage_inject"]
 BBR_PRE_AUTH_PLUGIN_FIELD_NAME: str = "model"
 BBR_PRE_AUTH_PLUGIN_HEADER_NAME: str = "X-Gateway-Model-Name"
 BBR_RATE_LIMIT_TOKENS_PER_MINUTE: int = 100
@@ -466,6 +469,31 @@ def resolve_bbr_plugins_configmap_keys(config_map_data: dict[str, str]) -> tuple
     )
 
 
+def _praxis_filter_names(config: dict[str, Any]) -> list[str]:
+    """Return filter names from a Praxis extproc YAML document."""
+    filter_names: list[str] = []
+    for chain in config.get("filter_chains") or []:
+        for entry in chain.get("filters") or []:
+            if filter_name := entry.get("filter"):
+                filter_names.append(str(filter_name))
+    return filter_names
+
+
+def _pre_extproc_maps_model_to_gateway_header(config: dict[str, Any]) -> bool:
+    """Return True when pre-extproc json_body promotes /model to the gateway model header."""
+    for chain in config.get("filter_chains") or []:
+        for entry in chain.get("filters") or []:
+            if entry.get("filter") != BBR_PRE_AUTH_EXPECTED_FILTER:
+                continue
+            for rule in entry.get("request_extract") or []:
+                if (
+                    rule.get("pointer") == f"/{BBR_PRE_AUTH_PLUGIN_FIELD_NAME}"
+                    and rule.get("header") == BBR_PRE_AUTH_PLUGIN_HEADER_NAME
+                ):
+                    return True
+    return False
+
+
 def _fetch_bbr_plugins_configmap_data_if_ready(
     admin_client: DynamicClient,
     gateway_namespace: str,
@@ -640,22 +668,38 @@ def _verify_bbr_praxis_extproc_plugins_configmap_content(
     )
     assert server.get("grpc_address"), f"Praxis post-auth '{post_auth_configmap_key}' server.grpc_address is empty"
     filter_chains = post_auth_config.get("filter_chains")
-    if filter_chains is not None:
-        assert isinstance(filter_chains, list) and filter_chains, (
-            f"Praxis post-auth '{post_auth_configmap_key}' filter_chains must be a non-empty list"
+    assert isinstance(filter_chains, list) and filter_chains, (
+        f"Praxis post-auth '{post_auth_configmap_key}' filter_chains must be a non-empty list"
+    )
+    post_auth_filter_names = _praxis_filter_names(config=post_auth_config)
+    for expected_filter in BBR_POST_AUTH_EXPECTED_PRAXIS_FILTERS:
+        assert expected_filter in post_auth_filter_names, (
+            f"Post-auth filter '{expected_filter}' not found in '{post_auth_configmap_key}' — "
+            f"found: {post_auth_filter_names!r}"
         )
     LOGGER.info(
-        f"Praxis post-auth extproc server verified in '{post_auth_configmap_key}' "
-        f"(filter_chains={'present' if filter_chains else 'absent'})"
+        f"Praxis post-auth extproc verified in '{post_auth_configmap_key}' (filters={post_auth_filter_names!r})"
     )
 
-    assert _praxis_pre_extproc_references_bbr_model_header(pre_auth_yaml=pre_auth_yaml), (
+    pre_auth_filter_names = _praxis_filter_names(config=pre_auth_config)
+    model_header_mapped = _pre_extproc_maps_model_to_gateway_header(config=pre_auth_config) or (
+        _praxis_pre_extproc_references_bbr_model_header(pre_auth_yaml=pre_auth_yaml)
+    )
+    assert BBR_PRE_AUTH_EXPECTED_FILTER in pre_auth_filter_names, (
+        f"Pre-auth filter '{BBR_PRE_AUTH_EXPECTED_FILTER}' not found in '{pre_auth_configmap_key}' — "
+        f"found: {pre_auth_filter_names!r}"
+    )
+    assert BBR_PRE_AUTH_EXPECTED_RESOLVER_FILTER in pre_auth_filter_names, (
+        f"Pre-auth filter '{BBR_PRE_AUTH_EXPECTED_RESOLVER_FILTER}' not found in '{pre_auth_configmap_key}' — "
+        f"found: {pre_auth_filter_names!r}"
+    )
+    assert model_header_mapped, (
         f"Pre-auth '{pre_auth_configmap_key}' does not map JSON field "
         f"'{BBR_PRE_AUTH_PLUGIN_FIELD_NAME}' to header '{BBR_PRE_AUTH_PLUGIN_HEADER_NAME}'"
     )
     LOGGER.info(
-        f"Praxis pre-auth extproc config verified: '{BBR_PRE_AUTH_PLUGIN_FIELD_NAME}' → "
-        f"'{BBR_PRE_AUTH_PLUGIN_HEADER_NAME}'"
+        f"Praxis pre-auth extproc config verified: filters={pre_auth_filter_names!r}; "
+        f"'{BBR_PRE_AUTH_PLUGIN_FIELD_NAME}' → '{BBR_PRE_AUTH_PLUGIN_HEADER_NAME}'"
     )
 
 
@@ -665,7 +709,7 @@ def verify_bbr_plugins_configmap_has_expected_plugins(
     timeout: int = 300,
     sleep: int = 5,
 ) -> None:
-    """Assert the payload-processing-plugins ConfigMap exists with expected post-auth and pre-auth plugin types."""
+    """Assert payload-processing-plugins defines BBR for Praxis extproc or legacy IPP plugin configs."""
     config_map_data = wait_for_bbr_plugins_configmap_data(
         admin_client=admin_client,
         gateway_namespace=gateway_namespace,

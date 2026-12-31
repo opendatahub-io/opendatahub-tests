@@ -95,7 +95,6 @@ class TestModelCacheSmoke:
             use_default_query=True,
         )
 
-        mnist_local_model_cache.get()
         status = cache_status_dict(cache=mnist_local_model_cache)
         bound = [
             ref

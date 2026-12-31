@@ -689,7 +689,6 @@ def _kuadrant_condition_fields(condition: object) -> tuple[Any, Any]:
 
 def _auth_policy_generation_synced(*, auth_policy: AuthPolicy) -> bool:
     """True when Kuadrant has applied the current AuthPolicy spec (status.observedGeneration == metadata.generation)."""
-    auth_policy.get()
     metadata = auth_policy.instance.metadata
     status = auth_policy.instance.status or {}
     if isinstance(metadata, dict):
@@ -713,7 +712,6 @@ def _gateway_auth_policy_reconciled(
     auth_policy = AuthPolicy(client=admin_client, name=policy_name, namespace=namespace)
     if not auth_policy.exists:
         return False
-    auth_policy.get()
     if not _auth_policy_generation_synced(auth_policy=auth_policy):
         return False
     status = auth_policy.instance.status or {}
@@ -757,7 +755,7 @@ def wait_for_tenant_gateway_maas_auth_policy(
         for _ in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=auth_policy.get,
+            func=lambda: auth_policy.exists,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
         ):
             if not auth_policy.exists:
@@ -1191,10 +1189,7 @@ def _format_status_conditions(conditions: Any) -> str:
 
 def _maas_auth_policy_status_snapshot(auth_policy: MaaSAuthPolicy) -> str:
     if not auth_policy.exists:
-        auth_policy.get()
-    if not auth_policy.exists:
         return f"MaaSAuthPolicy '{auth_policy.namespace}/{auth_policy.name}': not found"
-    auth_policy.get()
     metadata = auth_policy.instance.metadata
     status = auth_policy.instance.status
     generation = getattr(metadata, "generation", None)
@@ -1221,16 +1216,10 @@ def _gateway_maas_auth_policy_status_snapshot(
         namespace=gateway_namespace,
     )
     if not gateway_policy.exists:
-        try:
-            gateway_policy.get()
-        except NotFoundError, ResourceNotFoundError:
-            return (
-                f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found "
-                "(maas-controller may not have created it yet)"
-            )
-    if not gateway_policy.exists:
-        return f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found"
-    gateway_policy.get()
+        return (
+            f"Gateway AuthPolicy '{gateway_namespace}/{policy_name}': not found "
+            "(maas-controller may not have created it yet)"
+        )
     metadata = gateway_policy.instance.metadata or {}
     status = gateway_policy.instance.status or {}
     if not isinstance(metadata, dict):
@@ -1252,10 +1241,7 @@ def _gateway_maas_auth_policy_status_snapshot(
 
 def _maas_subscription_status_snapshot(subscription: MaaSSubscription) -> str:
     if not subscription.exists:
-        subscription.get()
-    if not subscription.exists:
         return f"MaaSSubscription '{subscription.namespace}/{subscription.name}': not found"
-    subscription.get()
     metadata = subscription.instance.metadata
     status = subscription.instance.status
     generation = getattr(metadata, "generation", None)
@@ -1428,6 +1414,21 @@ def make_tenant_model_accessible(
         yield subscription
 
 
+def _httproute_parent_conditions_snapshot(route: HTTPRoute) -> Any:
+    """Return HTTPRoute status.parents for timeout diagnostics, tolerating a route that is gone."""
+    try:
+        parent_statuses = getattr(route.instance.status, "parents", None) or []
+    except NotFoundError, ResourceNotFoundError:
+        return "(route not found)"
+    return [
+        {
+            "parentRef": getattr(parent_status, "parentRef", None),
+            "conditions": getattr(parent_status, "conditions", None),
+        }
+        for parent_status in parent_statuses
+    ]
+
+
 def wait_for_httproute_accepted_on_gateway(
     admin_client: DynamicClient,
     route_name: str,
@@ -1444,34 +1445,26 @@ def wait_for_httproute_accepted_on_gateway(
         ensure_exists=True,
     )
     try:
-        for _ in TimeoutSampler(
+        for accepted in TimeoutSampler(
             wait_timeout=timeout,
             sleep=5,
-            func=route.get,
+            func=httproute_accepted_on_gateway,
             exceptions_dict={NotFoundError: [], ResourceNotFoundError: []},
+            route=route,
+            gateway_name=gateway_name,
+            gateway_namespace=gateway_namespace,
         ):
-            if httproute_accepted_on_gateway(
-                route=route,
-                gateway_name=gateway_name,
-                gateway_namespace=gateway_namespace,
-            ):
+            if accepted:
                 LOGGER.info(
                     f"HTTPRoute/{route_name} in '{route_namespace}' is Accepted by "
                     f"Gateway '{gateway_namespace}/{gateway_name}'"
                 )
                 return route
     except TimeoutExpiredError:
-        parent_conditions = [
-            {
-                "parentRef": getattr(parent_status, "parentRef", None),
-                "conditions": getattr(parent_status, "conditions", None),
-            }
-            for parent_status in (getattr(route.instance.status, "parents", None) or [])
-        ]
         raise AssertionError(
             f"HTTPRoute '{route_namespace}/{route_name}' was not Accepted by "
             f"Gateway '{gateway_namespace}/{gateway_name}' within {timeout}s; "
-            f"status.parents={parent_conditions!r}"
+            f"status.parents={_httproute_parent_conditions_snapshot(route=route)!r}"
         ) from None
 
 

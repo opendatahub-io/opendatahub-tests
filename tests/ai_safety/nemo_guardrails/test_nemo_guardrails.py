@@ -26,6 +26,7 @@ from tests.ai_safety.nemo_guardrails.utils import (
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_nemo_guardrails_crd_exists(
     admin_client: DynamicClient,
 ) -> None:

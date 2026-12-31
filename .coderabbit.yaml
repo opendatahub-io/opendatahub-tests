@@ -45,7 +45,7 @@ reviews:
     - path: "tests/model_serving/model_server/upgrade/**"
       instructions: |
         Upgrade tests use pre_upgrade or post_upgrade markers instead of tier markers.
-        Pre-upgrade tests capture baseline to ConfigMap via capture_upgrade_baseline fixture.
+        Pre-upgrade tests save baselines to ConfigMaps in explicit test_save_*_baseline tests.
         Post-upgrade tests compare against baseline. Bearer tokens go in Secrets, not ConfigMaps.
 
   review_status: false

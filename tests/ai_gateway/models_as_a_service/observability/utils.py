@@ -1,9 +1,11 @@
 """Utilities for MaaS observability integration tests."""
 
+import json
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import portforward
 import pytest
@@ -18,7 +20,9 @@ from ocp_resources.namespace import Namespace
 from ocp_resources.open_telemetry_collector import OpenTelemetryCollector
 from ocp_resources.pod import Pod
 from ocp_resources.resource import ResourceEditor
+from ocp_resources.route import Route
 from ocp_resources.service_monitor import ServiceMonitor
+from ocp_utilities.monitoring import Prometheus
 from pytest_testconfig import config as py_config
 from timeout_sampler import TimeoutExpiredError, TimeoutSampler
 
@@ -43,6 +47,10 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     LOKI_SERVICE_NAME_LABEL,
     LOKI_SUBSCRIPTION_LABEL,
     OTEL_COLLECTOR_CRD_NAME,
+    PROMETHEUS_HTTP_CONNECT_TIMEOUT,
+    PROMETHEUS_HTTP_READ_TIMEOUT,
+    RHOAI_THANOS_QUERIER_ROUTE_NAME,
+    THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
     USAGE_LOGGING_RESOURCES_WAIT_TIMEOUT,
     USAGE_LOGS_COLLECTOR_NAME,
     USAGE_LOGS_CRB_NAME,
@@ -53,12 +61,16 @@ from tests.ai_gateway.models_as_a_service.observability.constants import (
     USAGE_LOGS_TENANCY_PROXY_DEPLOYMENT,
     USAGE_LOGS_TENANCY_PROXY_LOCAL_PORT,
     USAGE_LOGS_TENANCY_PROXY_PORT,
+    loki_usage_cached_tokens_query,
+    loki_usage_completion_tokens_query,
+    loki_usage_prompt_tokens_query,
     loki_usage_rate_limited_requests_query,
     loki_usage_requests_query,
     loki_usage_successful_requests_query,
     loki_usage_tokens_query,
 )
 from tests.ai_gateway.models_as_a_service.utils import (
+    get_token_usage_breakdown,
     get_total_tokens,
     verify_chat_completions,
 )
@@ -173,6 +185,57 @@ def resolve_kuadrant_namespace(admin_client: DynamicClient) -> str:
     return kuadrant_instances[0].namespace
 
 
+class RbacScopedPrometheus(Prometheus):
+    """Prometheus client for a Thanos querier route fronted by a kube-rbac-proxy.
+
+    The RHOAI MaaS Thanos querier proxy (data-science-thanos-querier-proxy-config) authorizes
+    every request via `authorization.rewrites.byQueryParameter`, which requires a `namespace`
+    query parameter to build the SubjectAccessReview; without it, the proxy returns HTTP 400
+    ("no attributes generated") before the request ever reaches Thanos. This subclass appends
+    that parameter to every outgoing request, independent of the PromQL `query` parameter.
+    """
+
+    def __init__(self, *, rbac_namespace: str, **kwargs: Any) -> None:
+        self._rbac_namespace = rbac_namespace
+        super().__init__(**kwargs)
+
+    def _get_response(self, query: str) -> dict[str, Any]:
+        separator = "&" if "?" in query else "?"
+        # Thanos defaults to partial responses; request a complete result instead so a metric value
+        # is never read from an incomplete view of the cluster.
+        url = f"{self.api_url}{query}{separator}namespace={self._rbac_namespace}&partial_response=false"
+        # `Prometheus._get_response` calls `requests.get` without a timeout; reimplement it here so a
+        # hung route or proxy surfaces as a retried `requests.exceptions.Timeout` (the samplers used
+        # by the callers ignore exceptions by default) instead of blocking the test indefinitely.
+        response = requests.get(
+            url,
+            headers=self.headers,
+            verify=self.verify_ssl,
+            timeout=(PROMETHEUS_HTTP_CONNECT_TIMEOUT, PROMETHEUS_HTTP_READ_TIMEOUT),
+        )
+        try:
+            result: dict[str, Any] = json.loads(response.content)
+        except json.JSONDecodeError as json_exception:
+            LOGGER.error(
+                "Exception converting query response to JSON: "
+                f"exc_type={type(json_exception).__name__} response_status_code={response.status_code} "
+                f"content_type={response.headers.get('Content-Type')!r}"
+            )
+            raise
+        if result.get("warnings"):
+            raise AssertionError(f"Thanos returned unexpected query warnings: {result['warnings']}")
+        return result
+
+    def get_scrape_interval(self) -> int:
+        """Skip `Prometheus.get_scrape_interval`'s `/api/v1/targets` call.
+
+        Thanos Querier (unlike Prometheus) does not implement `/api/v1/targets`, so that call
+        always 404s here; fall back directly to the same default the base class uses when the
+        scrape interval can't be determined.
+        """
+        return 30
+
+
 def limitador_namespace_selector_matches_kuadrant_namespace(
     namespace_selector: object,
     kuadrant_namespace: str,
@@ -267,6 +330,30 @@ def wait_for_limitador_service_monitor(
     ):
         if sampler:
             return service_monitor
+    return None
+
+
+def wait_for_thanos_route(
+    admin_client: DynamicClient,
+    namespace: str,
+    timeout: int = THANOS_QUERIER_ROUTE_WAIT_TIMEOUT,
+) -> Route | None:
+    """Wait for the RHOAI observability Thanos querier route to exist, tolerating a stack still rolling out."""
+    thanos_route = Route(
+        client=admin_client,
+        name=RHOAI_THANOS_QUERIER_ROUTE_NAME,
+        namespace=namespace,
+    )
+    try:
+        for sampler in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: thanos_route.exists,
+        ):
+            if sampler:
+                return thanos_route
+    except TimeoutExpiredError:
+        pass
     return None
 
 
@@ -527,7 +614,6 @@ def wait_for_limitador_scrape_interval(
     def scrape_interval_matches() -> bool:
         if not service_monitor.exists:
             return False
-        service_monitor.get()
         endpoint = service_monitor.instance.spec.endpoints[0]
         return str(endpoint.interval) == expected_interval
 
@@ -804,6 +890,94 @@ def get_loki_usage_totals(
     return requests_total, successful_requests_total, tokens_total
 
 
+class TokenTypeTotals(NamedTuple):
+    """Prompt (input), completion (output), and cached token totals usage-logged for a model."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
+def get_loki_usage_token_type_totals(
+    http_session: requests.Session,
+    admin_token: str,
+    model: str,
+) -> TokenTypeTotals:
+    """Return the prompt/completion/cached token totals usage-logged for a model's successful responses."""
+    prompt_tokens_total = loki_query_value(
+        query_response=query_loki_instant(
+            http_session=http_session,
+            admin_token=admin_token,
+            logql_query=loki_usage_prompt_tokens_query(model=model),
+        ),
+    )
+    completion_tokens_total = loki_query_value(
+        query_response=query_loki_instant(
+            http_session=http_session,
+            admin_token=admin_token,
+            logql_query=loki_usage_completion_tokens_query(model=model),
+        ),
+    )
+    cached_tokens_total = loki_query_value(
+        query_response=query_loki_instant(
+            http_session=http_session,
+            admin_token=admin_token,
+            logql_query=loki_usage_cached_tokens_query(model=model),
+        ),
+    )
+    LOGGER.info(
+        f"Usage logs token types for model '{model}': prompt={prompt_tokens_total}, "
+        f"completion={completion_tokens_total}, cached={cached_tokens_total}"
+    )
+    return TokenTypeTotals(
+        prompt_tokens=prompt_tokens_total,
+        completion_tokens=completion_tokens_total,
+        cached_tokens=cached_tokens_total,
+    )
+
+
+def wait_for_loki_usage_token_type_totals(
+    http_session: requests.Session,
+    admin_token: str,
+    model: str,
+    expected_totals: TokenTypeTotals,
+    timeout_context: str = "",
+    timeout: int = USAGE_LOGS_PROPAGATION_TIMEOUT,
+    sleep: int = USAGE_LOGS_PROPAGATION_SLEEP,
+) -> None:
+    """Wait until the Loki prompt/completion/cached token totals for a model reach the expected values.
+
+    Args:
+        http_session: HTTP session used to query Loki.
+        admin_token: Token used to authenticate the Loki queries.
+        model: Served model name the usage totals are filtered by.
+        expected_totals: Totals the snapshot must reach.
+        timeout_context: Optional phrase appended to the timeout message (e.g.
+            "after streaming inference calls") to identify the flow that timed out.
+        timeout: Maximum number of seconds to wait for the totals to match.
+        sleep: Number of seconds between Loki queries.
+    """
+    observed: TokenTypeTotals | None = None
+    try:
+        for observed in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=sleep,
+            func=get_loki_usage_token_type_totals,
+            sensitive_keys=frozenset({"admin_token"}),
+            http_session=http_session,
+            admin_token=admin_token,
+            model=model,
+        ):
+            if observed == expected_totals:
+                return
+    except TimeoutExpiredError:
+        context_suffix = f" {timeout_context}" if timeout_context else ""
+        pytest.fail(
+            f"Loki usage token-type totals for model '{model}' did not reach the expected values "
+            f"within {timeout}s{context_suffix}: expected {expected_totals}, last observed {observed}"
+        )
+
+
 def get_loki_rate_limited_requests(
     http_session: requests.Session,
     admin_token: str,
@@ -945,6 +1119,18 @@ def wait_for_loki_usage_totals(
         )
 
 
+@dataclass(frozen=True)
+class InferenceCallTotals:
+    """Totals accumulated across a batch of non-streaming inference calls."""
+
+    successful_calls: int
+    rate_limited_calls: int
+    total_tokens: int
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+
+
 def send_non_streaming_inference_calls(
     request_session_http: requests.Session,
     model_url: str,
@@ -954,7 +1140,8 @@ def send_non_streaming_inference_calls(
     call_count: int,
     log_prefix: str,
     expected_status_codes: tuple[int, ...] = (200,),
-) -> tuple[int, int, int]:
+    prompt_text: str | None = None,
+) -> InferenceCallTotals:
     """Send non-streaming chat-completion calls through the MaaS gateway and sum their usage.
 
     Every HTTP 200 response must report the served model name the Loki queries are filtered by,
@@ -970,13 +1157,21 @@ def send_non_streaming_inference_calls(
         call_count: Number of inference calls to send.
         log_prefix: Prefix used in log messages; the call index is appended to it.
         expected_status_codes: Status codes accepted for each call.
+        prompt_text: User message sent on every call; when set to the same value across calls,
+            repeated calls share an identical prompt prefix. Defaults to
+            verify_chat_completions' own default prompt when not set.
 
     Returns:
-        The (successful calls, rate-limited calls, total tokens) observed across the calls.
+        The totals accumulated across the calls.
     """
     successful_calls = 0
     rate_limited_calls = 0
     total_tokens = 0
+    prompt_tokens_total = 0
+    completion_tokens_total = 0
+    cached_tokens_total = 0
+
+    extra_kwargs = {"prompt_text": prompt_text} if prompt_text is not None else {}
 
     for call_index in range(call_count):
         response = verify_chat_completions(
@@ -986,6 +1181,7 @@ def send_non_streaming_inference_calls(
             model_id=model_id,
             log_prefix=f"{log_prefix} [{call_index + 1}/{call_count}]",
             expected_status_codes=expected_status_codes,
+            **extra_kwargs,
         )
         if response.status_code == 429:
             rate_limited_calls += 1
@@ -1000,6 +1196,20 @@ def send_non_streaming_inference_calls(
         response_total_tokens = get_total_tokens(resp=response, fail_if_missing=True)
         assert response_total_tokens is not None
         total_tokens += response_total_tokens
+
+        token_breakdown = get_token_usage_breakdown(resp=response, fail_if_missing=True)
+        assert token_breakdown is not None
+        prompt_tokens_total += token_breakdown.prompt_tokens
+        completion_tokens_total += token_breakdown.completion_tokens
+        cached_tokens_total += token_breakdown.cached_tokens
+
         successful_calls += 1
 
-    return successful_calls, rate_limited_calls, total_tokens
+    return InferenceCallTotals(
+        successful_calls=successful_calls,
+        rate_limited_calls=rate_limited_calls,
+        total_tokens=total_tokens,
+        prompt_tokens=prompt_tokens_total,
+        completion_tokens=completion_tokens_total,
+        cached_tokens=cached_tokens_total,
+    )

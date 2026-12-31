@@ -203,6 +203,7 @@ class TestPostgresStorageTls:
             namespace=model_namespace.name,
             name=INSECURE_SERVICE,
             credentials_secret_name=postgres_db_credentials_secret.name,
+            wait_for_replicas=False,
             teardown=teardown_resources,
         ) as (_, deployment):
             patch_service_deployment(deployment=deployment, env={ENV_ALLOW_INSECURE_TLS: "true"})

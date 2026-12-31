@@ -29,6 +29,7 @@ KUEUE_QUEUE_NAME_LABEL: str = "kueue.x-k8s.io/queue-name"
 KUEUE_MANAGED_LABEL: str = "kueue.x-k8s.io/managed"
 KUEUE_PRIORITY_CLASS_LABEL: str = "kueue.x-k8s.io/priority-class"
 KUEUE_OPERATOR_NAMESPACE: str = "openshift-kueue-operator"
+KUEUE_CR_NAME: str = "cluster"
 KUEUE_CONTROLLER_LABEL_SELECTOR: str = "app.openshift.io/name=kueue,control-plane=controller-manager"
 KUEUE_VISIBILITY_API_GROUP: str = "visibility.kueue.x-k8s.io"  # gitleaks:allow
 _KUEUE_WEBHOOK_NAMES: frozenset[str] = frozenset({
@@ -704,6 +705,57 @@ def wait_for_queue_active(queue: Resource, timeout: int = Timeout.TIMEOUT_2MIN) 
         ) from None
 
 
+def get_kueue_cr_frameworks(kueue_cr: Kueue) -> set[str]:
+    """Return the framework integrations enabled on a Kueue CR.
+
+    Args:
+        kueue_cr: The Kueue CR to read.
+
+    Returns:
+        The framework names listed under spec.config.integrations.frameworks.
+    """
+    config = kueue_cr.instance.spec.get("config") or {}
+    integrations = config.get("integrations") or {}
+    return set(integrations.get("frameworks") or [])
+
+
+def wait_for_kueue_cr_frameworks(
+    kueue_cr: Kueue,
+    frameworks: set[str],
+    timeout: int = Timeout.TIMEOUT_2MIN,
+) -> None:
+    """Wait until the Kueue CR exposes the given framework integrations.
+
+    Args:
+        kueue_cr: The Kueue CR to poll.
+        frameworks: Framework names that must be present.
+        timeout: Seconds to wait before giving up.
+
+    Raises:
+        TimeoutExpiredError: if the frameworks never appear. The message shows the
+            current CR spec so a write that did not reach the CR is distinguishable
+            from an operator that has not reconciled yet.
+    """
+    observed_frameworks: set[str] | None = None
+    try:
+        for current_frameworks in TimeoutSampler(
+            wait_timeout=timeout,
+            sleep=5,
+            func=lambda: get_kueue_cr_frameworks(kueue_cr=kueue_cr),
+        ):
+            observed_frameworks = current_frameworks
+            if frameworks <= current_frameworks:
+                return
+    except TimeoutExpiredError as exc:
+        current = (
+            sorted(observed_frameworks) if observed_frameworks is not None else "not observed (every CR read failed)"
+        )
+        raise TimeoutExpiredError(
+            f"Kueue CR {kueue_cr.name} does not expose {sorted(frameworks)} after {timeout}s; "
+            f"current frameworks: {current}."
+        ) from exc
+
+
 def get_kueue_controller_pod_uids(client: DynamicClient) -> set[str]:
     """Return the UIDs of the current kueue-controller-manager pods."""
     return {
@@ -761,6 +813,67 @@ def wait_for_kueue_controller_rollout(
             f"Kueue controller pods were not replaced within {timeout}s after the config change. "
             "Batch Jobs submitted now may be silently ignored by pods running the old configuration."
         ) from None
+
+
+def wait_for_kueue_controller_pods(client: DynamicClient, timeout: int = Timeout.TIMEOUT_10MIN) -> None:
+    """Wait until the Kueue controller pods exist and all of them report Ready.
+
+    Use this instead of ``wait_for_kueue_controller_rollout`` when the operator was
+    just installed and no controller pods exist yet: there is no pod set to replace,
+    and the pods that come up already run the patched configuration.
+
+    Args:
+        client: Kubernetes client with admin privileges.
+        timeout: Maximum seconds to wait for the pods.
+
+    Raises:
+        TimeoutExpiredError: If the pods do not exist and report Ready within ``timeout``.
+    """
+    state: dict[str, str] = {}
+
+    def _pods_ready() -> bool:
+        try:
+            pods = list(
+                Pod.get(
+                    label_selector=KUEUE_CONTROLLER_LABEL_SELECTOR,
+                    namespace=KUEUE_OPERATOR_NAMESPACE,
+                    client=client,
+                )
+            )
+        except ApiException as exc:
+            state.clear()
+            state["pods"] = f"read failed: {exc.reason}"
+            raise
+        if not pods:
+            state.clear()
+            state["pods"] = "none"
+            return False
+
+        state.clear()
+        all_ready = True
+        for pod in pods:
+            pod_status = pod.instance.to_dict().get("status") or {}
+            conditions = pod_status.get("conditions") or []
+            ready = any(
+                condition.get("type") == "Ready" and condition.get("status") == "True" for condition in conditions
+            )
+            phase = pod_status.get("phase", "unknown")
+            state[pod.name] = phase if ready else f"{phase} (not ready)"
+            all_ready = all_ready and ready
+        return all_ready
+
+    try:
+        for is_ready in TimeoutSampler(wait_timeout=timeout, sleep=5, func=_pods_ready):
+            if is_ready:
+                LOGGER.info("Kueue controller pods are ready")
+                return
+    except TimeoutExpiredError as exc:
+        # ``state`` stays empty when every pod read raised, so surface the sampler's cause there;
+        # otherwise an API failure would be indistinguishable from an empty pod set.
+        detail = state or f"no pod state observed; last error: {exc}"
+        raise TimeoutExpiredError(
+            f"Kueue controller pods were not ready within {timeout}s after the operator install: {detail}"
+        ) from exc
 
 
 @retry(

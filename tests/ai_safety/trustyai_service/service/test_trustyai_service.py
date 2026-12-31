@@ -58,6 +58,7 @@ def _wait_for_route_ready(admin_client: DynamicClient, trustyai_service: TrustyA
 
 @pytest.mark.smoke
 @pytest.mark.ai_safety
+@pytest.mark.promotion_gate
 def test_trustyaiservice_crd_exists(
     admin_client: DynamicClient,
 ) -> None:

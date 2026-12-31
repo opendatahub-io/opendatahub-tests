@@ -39,7 +39,7 @@ from ocp_resources.secret import Secret
 from ocp_resources.service import Service
 from ocp_resources.subscription import Subscription
 from ocp_utilities.monitoring import Prometheus
-from ocp_utilities.operators import install_operator, uninstall_operator
+from ocp_utilities.operators import install_operator
 from pyhelper_utils.shell import run_command
 from pytest import Config, FixtureRequest
 from pytest_testconfig import config as py_config
@@ -74,7 +74,7 @@ from utilities.infra import (
 from utilities.logger import RedactedString
 from utilities.mariadb_utils import wait_for_mariadb_operator_deployments
 from utilities.openshell_utils import get_cluster_apps_domain, wait_for_openshell_gateway_pod
-from utilities.operator_utils import get_cluster_service_version, get_csv_related_images
+from utilities.operator_utils import get_cluster_service_version, get_csv_related_images, uninstall_operator
 from utilities.serving_runtime import get_runtime_image_from_template
 from utilities.user_utils import get_byoidc_issuer_url, get_oidc_tokens
 
@@ -938,9 +938,25 @@ def prometheus(admin_client: DynamicClient) -> Prometheus:
 
 
 @pytest.fixture(scope="session")
-def related_images_refs(admin_client: DynamicClient) -> set[str]:
-    related_images = get_csv_related_images(admin_client=admin_client)
-    return {img["image"] for img in related_images}
+def csv_related_images(admin_client: DynamicClient, request: FixtureRequest) -> list[dict[str, str]]:
+    """Read CSV image entries, optionally selecting a CSV by prefix and namespace."""
+    if csv_selector := getattr(request, "param", None):
+        return get_cluster_service_version(
+            client=admin_client, prefix=csv_selector["prefix"], namespace=csv_selector["namespace"]
+        ).instance.spec.relatedImages
+    return get_csv_related_images(admin_client=admin_client)
+
+
+@pytest.fixture(scope="session")
+def csv_images_by_name(csv_related_images: list[dict[str, str]]) -> dict[str, str]:
+    """Return image references keyed by their names in the selected CSV."""
+    return {entry["name"]: entry["image"] for entry in csv_related_images}
+
+
+@pytest.fixture(scope="session")
+def related_images_refs(csv_related_images: list[dict[str, str]]) -> set[str]:
+    """Return all image references listed in the selected CSV."""
+    return {entry["image"] for entry in csv_related_images}
 
 
 @pytest.fixture(scope="session")

@@ -123,9 +123,13 @@ def wait_for_job_label(
         )
         return last_value
 
-    for value in TimeoutSampler(wait_timeout=timeout, sleep=sleep, func=_get_label):
-        if value == expected_value:
-            return value
+    try:
+        for value in TimeoutSampler(wait_timeout=timeout, sleep=sleep, func=_get_label):
+            if value == expected_value:
+                return value
+    except TimeoutExpiredError:
+        # TimeoutSampler's own error omits the polled value; re-raise below with it.
+        pass
     raise TimeoutExpiredError(
         f"Job {job_name}/{namespace} label {key} never reached {expected_value!r}; last observed value={last_value!r}"
     )
